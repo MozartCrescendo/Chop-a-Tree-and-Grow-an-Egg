@@ -1,5 +1,5 @@
--- v1.8 (Draft 8): Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
--- Updates: Cleaned Rayfield UI labels, v1.X versioning title, permanent Return to Safe Zone (Z=200) & Return to Last Position
+-- v1.9 (Draft 9): Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
+-- Updates: Giant fruit auto-pickup skip, strict unhold fruit before Axe equip, Auto Train after 3s idle
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -18,16 +18,16 @@ local Camera = Workspace.CurrentCamera
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
 
 local CONFIG_FOLDER = "MozartCrescendo_ChopGrow"
-local STATE_FILE = CONFIG_FOLDER .. "/v1_8_State.json"
+local STATE_FILE = CONFIG_FOLDER .. "/v1_9_State.json"
 
 local Window = Rayfield:CreateWindow({
-	Name = "Chop & Grow | Auto Farm v1.8",
+	Name = "Chop & Grow | Auto Farm v1.9",
 	LoadingTitle = "Chop a Tree and Grow an Egg",
-	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v1.8",
+	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v1.9",
 	ConfigurationSaving = {
 		Enabled = true,
 		FolderName = CONFIG_FOLDER,
-		FileName = "v1_8_Config"
+		FileName = "v1_9_Config"
 	},
 	KeySystem = false
 })
@@ -82,6 +82,7 @@ local NON_FRUIT_TOOLS = {
 
 local FIXED_HIT_DELAY = 0.01
 local SAFE_ZONE_Z = 200
+local IDLE_TRAIN_DELAY = 3.0
 
 local OriginalWorldValues = {
 	WalkSpeed = 16,
@@ -97,6 +98,7 @@ local Defaults = {
 	SelectedMutations = {},
 	MinGiantPercent = 0,
 	AutoChopChocolate = false,
+	AutoTrainEnabled = false,
 	ReturnToSafeAfterFruit = true,
 	ReturnToLastPosition = true,
 
@@ -123,6 +125,7 @@ local State = {
 	SelectedMutations = {},
 	MinGiantPercent = Defaults.MinGiantPercent,
 	AutoChopChocolate = Defaults.AutoChopChocolate,
+	AutoTrainEnabled = Defaults.AutoTrainEnabled,
 	ReturnToSafeAfterFruit = true,
 	ReturnToLastPosition = true,
 	LastPositionCFrame = nil,
@@ -167,7 +170,7 @@ end
 
 local function deserializeCFrame(tbl)
 	if type(tbl) == "table" and #tbl == 12 then
-		local ok, cf = pcall(CFrame.new, unpack(tbl))
+		local ok, cf = pcall(CFrame.new, table.unpack(tbl))
 		if ok then return cf end
 	end
 	return nil
@@ -185,6 +188,7 @@ local function saveStateToDisk()
 		SelectedMutations = State.SelectedMutations,
 		MinGiantPercent = State.MinGiantPercent,
 		AutoChopChocolate = State.AutoChopChocolate,
+		AutoTrainEnabled = State.AutoTrainEnabled,
 		ReturnToSafeAfterFruit = true,
 		ReturnToLastPosition = true,
 		SafeCFrame = serializeCFrame(State.SafeCFrame),
@@ -228,8 +232,9 @@ local function loadStateFromDisk()
 		State.MinGiantPercent = math.clamp(data.MinGiantPercent, 0, 1000)
 	end
 	if type(data.AutoChopChocolate) == "boolean" then State.AutoChopChocolate = data.AutoChopChocolate end
+	if type(data.AutoTrainEnabled) == "boolean" then State.AutoTrainEnabled = data.AutoTrainEnabled end
 
-	-- Permanently enabled in v1.8
+	-- Permanently enabled in v1.9
 	State.ReturnToSafeAfterFruit = true
 	State.ReturnToLastPosition = true
 
@@ -262,6 +267,11 @@ end
 local function getTreeChopRemote()
 	local remotes = getRemotesFolder()
 	return remotes and remotes:FindFirstChild("TreeChop") or nil
+end
+
+local function getTrainHitRemote()
+	local remotes = getRemotesFolder()
+	return remotes and remotes:FindFirstChild("TrainHit") or nil
 end
 
 local function getTreeZonesFolder()
@@ -323,8 +333,15 @@ local function unequipHeldFruit()
 		end
 	end)
 
-	local deadline = os.clock() + 0.5
+	local deadline = os.clock() + 0.75
 	while getHeldFruitTool() ~= nil and os.clock() < deadline do
+		char = getCharacter()
+		hum = getHumanoid()
+		backpack = LocalPlayer:FindFirstChild("Backpack")
+		heldFruit = getHeldFruitTool()
+		if not heldFruit then
+			break
+		end
 		pcall(function()
 			if hum then
 				hum:UnequipTools()
@@ -337,6 +354,18 @@ local function unequipHeldFruit()
 	end
 
 	return getHeldFruitTool() == nil
+end
+
+-- Strictly unhold/unequip any fruit before equipping Axe so both are never held together
+local function strictlyUnholdFruitBeforeAxe()
+	if isHoldingFruit() then
+		local cleared = unequipHeldFruit()
+		if not cleared then
+			task.wait(0.08)
+			unequipHeldFruit()
+		end
+	end
+	return not isHoldingFruit()
 end
 
 local function isAxeEquipped()
@@ -352,12 +381,12 @@ end
 
 local function ensureAxeEquipped()
 	if not State.Enabled then return false end
-	if isAxeEquipped() then
-		return true
-	end
 
-	if isHoldingFruit() then
-		unequipHeldFruit()
+	-- Always unhold fruit strictly first before touching/equipping the Axe
+	strictlyUnholdFruitBeforeAxe()
+
+	if isAxeEquipped() and not isHoldingFruit() then
+		return true
 	end
 
 	local humanoid = getHumanoid()
@@ -369,12 +398,16 @@ local function ensureAxeEquipped()
 		pcall(function()
 			humanoid:EquipTool(axeTool)
 		end)
+		task.wait(0.04)
+		if isHoldingFruit() then
+			unequipHeldFruit()
+		end
 	end
 
-	return isAxeEquipped()
+	return isAxeEquipped() and not isHoldingFruit()
 end
 
--- Movement, Last Position & (X, Y, 200) Safe Zone Helpers
+-- Movement, Last Position, Safe Zone & Training Area Helpers
 local function reliableTeleport(cf, yOffset)
 	local root = getRootPart()
 	local hum = getHumanoid()
@@ -466,6 +499,74 @@ local function returnToLastPosition()
 	return true
 end
 
+local function findTrainingAreaCFrame()
+	local plotsFolder = Workspace:FindFirstChild("Plots")
+	local plotId = LocalPlayer:GetAttribute("PlotId")
+
+	if plotsFolder then
+		local orderedPlots = {}
+		if plotId ~= nil then
+			local preferred = plotsFolder:FindFirstChild("Plot" .. tostring(plotId))
+			if preferred then
+				table.insert(orderedPlots, preferred)
+			end
+		end
+		for _, p in ipairs(plotsFolder:GetChildren()) do
+			if not table.find(orderedPlots, p) then
+				table.insert(orderedPlots, p)
+			end
+		end
+
+		for _, plot in ipairs(orderedPlots) do
+			local baseFolder = plot:FindFirstChild("Base")
+			local training = baseFolder and baseFolder:FindFirstChild("Training")
+			if training then
+				local okPivot, pivotCF = pcall(function() return training:GetPivot() end)
+				if okPivot and pivotCF then
+					return pivotCF * CFrame.new(0, 0, 5)
+				end
+				local part = training:FindFirstChildWhichIsA("BasePart", true)
+				if part then
+					return part.CFrame * CFrame.new(0, 0, 5)
+				end
+			end
+		end
+	end
+
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		if desc.Name:lower():find("train") then
+			if desc:IsA("Model") then
+				local ok, cf = pcall(function() return desc:GetPivot() end)
+				if ok and cf then return cf * CFrame.new(0, 0, 4) end
+			elseif desc:IsA("BasePart") then
+				return desc.CFrame * CFrame.new(0, 0, 4)
+			end
+		end
+	end
+
+	return nil
+end
+
+local function performAutoTrainStep()
+	strictlyUnholdFruitBeforeAxe()
+
+	local trainCF = findTrainingAreaCFrame()
+	local root = getRootPart()
+	if trainCF and root and (root.Position - trainCF.Position).Magnitude > 14 then
+		State.StatusText = "Teleporting to Training Area (Idle 3s)..."
+		reliableTeleport(trainCF, 3.5)
+	else
+		State.StatusText = "Auto Training (Idle 3s)..."
+	end
+
+	local trainRemote = getTrainHitRemote()
+	if trainRemote and trainRemote:IsA("RemoteEvent") then
+		pcall(function()
+			trainRemote:FireServer()
+		end)
+	end
+end
+
 -- Zone & Mutation Helpers
 local function isZoneWhitelisted(zoneNum)
 	local selList = State.SelectedZones
@@ -547,10 +648,13 @@ local function extractMutationFromInstance(inst)
 	if giant == true or (type(giant) == "number" and giant > 0) then
 		return "Giant"
 	end
+	if tostring(inst.Name):lower():find("giant") then
+		return "Giant"
+	end
 	return "Normal"
 end
 
-local function isMutationWhitelistedForFruit(mutName, inst)
+local function isMutationWhitelistedForTree(mutName, inst)
 	if State.MutationMode == "Any Tree" then
 		return passesGiantThreshold(inst, mutName)
 	elseif State.MutationMode == "Mutated Only" then
@@ -590,7 +694,7 @@ local function canChopTree(treeModel, mutName)
 	if State.AutoChopChocolate and mutName == "Chocolate" then
 		return true
 	end
-	return isMutationWhitelistedForFruit(mutName, treeModel)
+	return isMutationWhitelistedForTree(mutName, treeModel)
 end
 
 local function isTreeChopable(treeModel)
@@ -686,18 +790,43 @@ local function triggerPromptSafe(prompt)
 	return false
 end
 
+local function isGiantFruitItem(fruitItem)
+	if not fruitItem then return false end
+	local mutAttr = fruitItem:GetAttribute("Mutation")
+	if type(mutAttr) == "string" and mutAttr:lower():find("giant") then
+		return true
+	end
+	local giantAttr = fruitItem:GetAttribute("Giant")
+	if giantAttr == true or (type(giantAttr) == "number" and giantAttr > 0) then
+		return true
+	end
+	if tostring(fruitItem.Name):lower():find("giant") then
+		return true
+	end
+	return false
+end
+
 local function isFruitAllowedForPickup(fruitItem)
+	-- Giant fruits are never auto-collected even if Giant trees are whitelisted
+	if isGiantFruitItem(fruitItem) then
+		return false
+	end
+
 	local rawMut = fruitItem:GetAttribute("Mutation")
 	local fruitMut = (type(rawMut) == "string" and rawMut ~= "" and rawMut ~= "Normal")
 		and rawMut
 		or extractMutationFromInstance(fruitItem)
+
+	if fruitMut == "Giant" then
+		return false
+	end
 
 	if fruitMut == "Chocolate" and not isChocolateWhitelistedForFruit() then
 		return false
 	end
 
 	if rawMut ~= nil and rawMut ~= "" and rawMut ~= "Normal" then
-		return isMutationWhitelistedForFruit(fruitMut, fruitItem)
+		return isMutationWhitelistedForTree(fruitMut, fruitItem)
 	end
 
 	if State.MutationMode == "Mutated Only" then
@@ -799,7 +928,7 @@ local function chopSingleTree(treeModel, mutName, zoneNum)
 	end
 
 	captureLastPositionIfNeeded()
-	unequipHeldFruit()
+	strictlyUnholdFruitBeforeAxe()
 	ensureAxeEquipped()
 
 	local tCF = getTreePivotCFrame(treeModel)
@@ -1014,6 +1143,19 @@ local ChocolateToggle = FarmTab:CreateToggle({
 	end,
 })
 registerControl(Defaults.AutoChopChocolate, ChocolateToggle, function(self, v)
+	if self.Element and self.Element.Set then self.Element:Set(v) end
+end)
+
+local AutoTrainToggle = FarmTab:CreateToggle({
+	Name = "Auto Train (3s Idle)",
+	CurrentValue = State.AutoTrainEnabled,
+	Flag = "AutoTrainToggle",
+	Callback = function(Value)
+		State.AutoTrainEnabled = Value
+		saveStateToDisk()
+	end,
+})
+registerControl(Defaults.AutoTrainEnabled, AutoTrainToggle, function(self, v)
 	if self.Element and self.Element.Set then self.Element:Set(v) end
 end)
 
@@ -1292,6 +1434,7 @@ local function restoreEntireScriptDefaults()
 	State.SelectedMutations = {}
 	State.MinGiantPercent = Defaults.MinGiantPercent
 	State.AutoChopChocolate = Defaults.AutoChopChocolate
+	State.AutoTrainEnabled = Defaults.AutoTrainEnabled
 	State.ReturnToSafeAfterFruit = true
 	State.ReturnToLastPosition = true
 	State.LastPositionCFrame = nil
@@ -1451,26 +1594,33 @@ end)
 
 -- Main Auto Farm Loop
 task.spawn(function()
+	local idleSinceClock = nil
+
 	while true do
 		if State.Enabled then
 			if handleHeldFruitReturnIfNeeded() then
+				idleSinceClock = nil
 				continue
 			end
 
-			ensureAxeEquipped()
-
 			local pickedFruit = collectOneFruit()
 			if pickedFruit then
+				idleSinceClock = nil
 				continue
 			end
 
 			if not State.Enabled then
+				idleSinceClock = nil
 				task.wait(0.2)
 				continue
 			end
 
+			strictlyUnholdFruitBeforeAxe()
+			ensureAxeEquipped()
+
 			local treeModel, mutName, zoneNum = findNextTree()
 			if treeModel then
+				idleSinceClock = nil
 				chopSingleTree(treeModel, mutName, zoneNum)
 
 				local collectedAfterChop = collectOneFruit()
@@ -1478,10 +1628,22 @@ task.spawn(function()
 					returnToLastPosition()
 				end
 			else
-				State.StatusText = "No matching fruits or standing trees in selected zones"
-				task.wait(1.0)
+				if idleSinceClock == nil then
+					idleSinceClock = os.clock()
+				end
+
+				local idleElapsed = os.clock() - idleSinceClock
+				if State.AutoTrainEnabled and idleElapsed >= IDLE_TRAIN_DELAY then
+					performAutoTrainStep()
+					task.wait(0.25)
+				else
+					State.StatusText = string.format("Idle (%.1fs / %.1fs) - No matching fruits or trees",
+						math.min(idleElapsed, IDLE_TRAIN_DELAY), IDLE_TRAIN_DELAY)
+					task.wait(0.25)
+				end
 			end
 		else
+			idleSinceClock = nil
 			State.StatusText = "Stopped"
 			task.wait(0.25)
 		end
@@ -1491,6 +1653,7 @@ end)
 if State.Enabled then
 	if not handleHeldFruitReturnIfNeeded() then
 		captureLastPositionIfNeeded()
+		strictlyUnholdFruitBeforeAxe()
 		ensureAxeEquipped()
 	end
 end
@@ -1502,7 +1665,7 @@ if State.PlayerESPEnabled then
 end
 
 Rayfield:Notify({
-	Title = "Chop & Grow | Auto Farm v1.8",
-	Content = "UI cleaned, permanent safe/last-pos return active.",
+	Title = "Chop & Grow | Auto Farm v1.9",
+	Content = "Giant fruit skip, strict fruit unhold, & 3s Auto Train ready.",
 	Duration = 4
 })

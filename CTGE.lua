@@ -1,5 +1,5 @@
--- v1.9 (Draft 9): Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
--- Updates: Giant fruit auto-pickup skip, strict unhold fruit before Axe equip, Auto Train after 3s idle
+-- v2.0: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
+-- Updates: Far/higher zone streaming & chopping, persistent config across versions, always-on Anti Gameplay Paused, non-blinking ESP & Instant Prompts
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -7,6 +7,7 @@ local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local ProximityPromptService = game:GetService("ProximityPromptService")
+local GuiService = game:GetService("GuiService")
 local VirtualUser = game:GetService("VirtualUser")
 local HttpService = game:GetService("HttpService")
 local CoreGui = game:GetService("CoreGui")
@@ -14,20 +15,56 @@ local CoreGui = game:GetService("CoreGui")
 local LocalPlayer = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
 
+-- Always-On Anti Gameplay Paused (No UI Toggle)
+local function destroyNetworkPauseGui()
+	pcall(function()
+		local robloxGui = CoreGui:FindFirstChild("RobloxGui")
+		local netPause = robloxGui and robloxGui:FindFirstChild("CoreScripts/NetworkPause")
+		if netPause then
+			netPause:Destroy()
+		end
+	end)
+end
+
+local function enforceAntiGameplayPaused()
+	pcall(function()
+		GuiService:SetGameplayPausedNotificationEnabled(false)
+	end)
+	destroyNetworkPauseGui()
+	pcall(function()
+		if LocalPlayer and LocalPlayer.GameplayPaused then
+			LocalPlayer.GameplayPaused = false
+		end
+	end)
+end
+
+enforceAntiGameplayPaused()
+
+task.spawn(function()
+	while true do
+		enforceAntiGameplayPaused()
+		task.wait(0.25)
+	end
+end)
+
 -- Load Rayfield UI
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
 
 local CONFIG_FOLDER = "MozartCrescendo_ChopGrow"
-local STATE_FILE = CONFIG_FOLDER .. "/v1_9_State.json"
+local STATE_FILE = CONFIG_FOLDER .. "/SavedState.json"
+local LEGACY_STATE_FILES = {
+	CONFIG_FOLDER .. "/v1_9_State.json",
+	CONFIG_FOLDER .. "/v1_8_State.json",
+}
 
 local Window = Rayfield:CreateWindow({
-	Name = "Chop & Grow | Auto Farm v1.9",
+	Name = "Chop & Grow | Auto Farm v2.0",
 	LoadingTitle = "Chop a Tree and Grow an Egg",
-	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v1.9",
+	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v2.0",
 	ConfigurationSaving = {
 		Enabled = true,
 		FolderName = CONFIG_FOLDER,
-		FileName = "v1_9_Config"
+		FileName = "SavedConfig"
 	},
 	KeySystem = false
 })
@@ -152,7 +189,7 @@ local isHydratingUI = false
 local UIControls = {}
 local SavedPromptDurations = setmetatable({}, { __mode = "k" })
 
--- Persistence Helpers (Survives Re-Execution)
+-- Persistence Helpers (Survives Updates & Re-Execution)
 local function ensureFolderExists()
 	if type(isfolder) == "function" and type(makefolder) == "function" then
 		pcall(function()
@@ -211,21 +248,13 @@ local function saveStateToDisk()
 	end)
 end
 
-local function loadStateFromDisk()
-	if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
-	local okExists, exists = pcall(isfile, STATE_FILE)
-	if not okExists or not exists then return end
-
-	local okRead, raw = pcall(readfile, STATE_FILE)
-	if not okRead or type(raw) ~= "string" or raw == "" then return end
-
-	local okDecode, data = pcall(function()
-		return HttpService:JSONDecode(raw)
-	end)
-	if not okDecode or type(data) ~= "table" then return end
+local function applyDecodedState(data)
+	if type(data) ~= "table" then return end
 
 	if type(data.Enabled) == "boolean" then State.Enabled = data.Enabled end
-	if type(data.SelectedZones) == "table" then State.SelectedZones = data.SelectedZones end
+	if type(data.SelectedZones) == "table" and #data.SelectedZones > 0 then
+		State.SelectedZones = data.SelectedZones
+	end
 	if type(data.MutationMode) == "string" then State.MutationMode = data.MutationMode end
 	if type(data.SelectedMutations) == "table" then State.SelectedMutations = data.SelectedMutations end
 	if type(data.MinGiantPercent) == "number" then
@@ -234,7 +263,7 @@ local function loadStateFromDisk()
 	if type(data.AutoChopChocolate) == "boolean" then State.AutoChopChocolate = data.AutoChopChocolate end
 	if type(data.AutoTrainEnabled) == "boolean" then State.AutoTrainEnabled = data.AutoTrainEnabled end
 
-	-- Permanently enabled in v1.9
+	-- Permanently enabled in v2.0
 	State.ReturnToSafeAfterFruit = true
 	State.ReturnToLastPosition = true
 
@@ -256,6 +285,38 @@ local function loadStateFromDisk()
 	if type(data.PlayerESPEnabled) == "boolean" then State.PlayerESPEnabled = data.PlayerESPEnabled end
 end
 
+local function readJsonFile(path)
+	if type(isfile) ~= "function" or type(readfile) ~= "function" then return nil end
+	local okExists, exists = pcall(isfile, path)
+	if not okExists or not exists then return nil end
+
+	local okRead, raw = pcall(readfile, path)
+	if not okRead or type(raw) ~= "string" or raw == "" then return nil end
+
+	local okDecode, data = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if okDecode and type(data) == "table" then
+		return data
+	end
+	return nil
+end
+
+local function loadStateFromDisk()
+	local data = readJsonFile(STATE_FILE)
+	if not data then
+		for _, legacyPath in ipairs(LEGACY_STATE_FILES) do
+			data = readJsonFile(legacyPath)
+			if data then
+				break
+			end
+		end
+	end
+	if data then
+		applyDecodedState(data)
+	end
+end
+
 loadStateFromDisk()
 
 -- Resolve Remotes & Folders safely
@@ -267,6 +328,11 @@ end
 local function getTreeChopRemote()
 	local remotes = getRemotesFolder()
 	return remotes and remotes:FindFirstChild("TreeChop") or nil
+end
+
+local function getTreeHitRemote()
+	local remotes = getRemotesFolder()
+	return remotes and remotes:FindFirstChild("TreeHit") or nil
 end
 
 local function getTrainHitRemote()
@@ -281,6 +347,32 @@ end
 
 local function getGroundFruitsFolder()
 	return Workspace:FindFirstChild("GroundFruits")
+end
+
+-- Streaming & Far-Zone Helpers
+local function requestStreamPosition(pos)
+	if typeof(pos) ~= "Vector3" then return end
+	if type(LocalPlayer.RequestStreamAroundAsync) == "function" then
+		pcall(function()
+			LocalPlayer:RequestStreamAroundAsync(pos, 1)
+		end)
+	end
+end
+
+local function getZoneFallbackPosition(zoneNum)
+	local treeZones = getTreeZonesFolder()
+	local zoneFolder = treeZones and treeZones:FindFirstChild("Zone" .. tostring(zoneNum))
+	if zoneFolder then
+		if zoneFolder:IsA("Model") then
+			local ok, cf = pcall(function() return zoneFolder:GetPivot() end)
+			if ok and cf then return cf.Position end
+		end
+		local part = zoneFolder:FindFirstChildWhichIsA("BasePart", true)
+		if part then
+			return part.Position
+		end
+	end
+	return nil
 end
 
 -- Character, Fruit Tool & Axe Helpers
@@ -356,7 +448,6 @@ local function unequipHeldFruit()
 	return getHeldFruitTool() == nil
 end
 
--- Strictly unhold/unequip any fruit before equipping Axe so both are never held together
 local function strictlyUnholdFruitBeforeAxe()
 	if isHoldingFruit() then
 		local cleared = unequipHeldFruit()
@@ -382,7 +473,6 @@ end
 local function ensureAxeEquipped()
 	if not State.Enabled then return false end
 
-	-- Always unhold fruit strictly first before touching/equipping the Axe
 	strictlyUnholdFruitBeforeAxe()
 
 	if isAxeEquipped() and not isHoldingFruit() then
@@ -416,7 +506,9 @@ local function reliableTeleport(cf, yOffset)
 	local offsetY = (type(yOffset) == "number") and yOffset or 3.5
 	local destination = cf + Vector3.new(0, offsetY, 0)
 
-	for _ = 1, 3 do
+	requestStreamPosition(destination.Position)
+
+	for _ = 1, 4 do
 		pcall(function()
 			if hum and hum.SeatPart then
 				hum.Sit = false
@@ -432,11 +524,12 @@ local function reliableTeleport(cf, yOffset)
 		task.wait(0.04)
 
 		root = getRootPart()
-		if root and (root.Position - destination.Position).Magnitude <= 12 then
+		if root and (root.Position - destination.Position).Magnitude <= 14 then
 			pcall(function()
 				root.AssemblyLinearVelocity = Vector3.zero
 				root.AssemblyAngularVelocity = Vector3.zero
 			end)
+			requestStreamPosition(root.Position)
 			return true
 		end
 	end
@@ -719,32 +812,63 @@ local function getTreePivotCFrame(treeModel)
 	return hitbox and hitbox.CFrame or nil
 end
 
+-- Scans whitelisted zones (including higher/far zones) and requests streaming for distant zones
+local function scanZoneForTree(zNum, root)
+	local zoneFolder = getTreeZonesFolder()
+	zoneFolder = zoneFolder and zoneFolder:FindFirstChild("Zone" .. tostring(zNum)) or nil
+	local treesFolder = zoneFolder and zoneFolder:FindFirstChild("Trees") or nil
+
+	if not treesFolder then
+		local fallbackPos = getZoneFallbackPosition(zNum)
+		if fallbackPos then
+			requestStreamPosition(fallbackPos)
+			task.wait(0.05)
+			zoneFolder = getTreeZonesFolder()
+			zoneFolder = zoneFolder and zoneFolder:FindFirstChild("Zone" .. tostring(zNum)) or nil
+			treesFolder = zoneFolder and zoneFolder:FindFirstChild("Trees") or nil
+		end
+	end
+
+	if not treesFolder then
+		return nil, math.huge, "Normal"
+	end
+
+	local bestTree, bestDist, bestMut = nil, math.huge, "Normal"
+	for _, treeModel in ipairs(treesFolder:GetChildren()) do
+		if treeModel:IsA("Model") and isTreeChopable(treeModel) then
+			local mutName = extractMutationFromInstance(treeModel)
+			if canChopTree(treeModel, mutName) then
+				local tCF = getTreePivotCFrame(treeModel)
+				local dist = (root and tCF) and (root.Position - tCF.Position).Magnitude or (zNum * 50)
+				if dist < bestDist then
+					bestDist = dist
+					bestTree = treeModel
+					bestMut = mutName
+				end
+			end
+		end
+	end
+
+	return bestTree, bestDist, bestMut
+end
+
 local function findNextTree()
 	local treeZones = getTreeZonesFolder()
 	if not treeZones then return nil, nil, nil end
 
 	local root = getRootPart()
-	local bestTree, bestDist, bestMut, bestZone = nil, math.huge, "Normal", nil
+	local bestTree, bestScore, bestMut, bestZone = nil, math.huge, "Normal", nil
 
 	for zNum = 1, 17 do
 		if isZoneWhitelisted(zNum) then
-			local zoneFolder = treeZones:FindFirstChild("Zone" .. zNum)
-			local treesFolder = zoneFolder and zoneFolder:FindFirstChild("Trees")
-			if treesFolder then
-				for _, treeModel in ipairs(treesFolder:GetChildren()) do
-					if treeModel:IsA("Model") and isTreeChopable(treeModel) then
-						local mutName = extractMutationFromInstance(treeModel)
-						if canChopTree(treeModel, mutName) then
-							local tCF = getTreePivotCFrame(treeModel)
-							local dist = (root and tCF) and (root.Position - tCF.Position).Magnitude or (zNum * 100)
-							if dist < bestDist then
-								bestDist = dist
-								bestTree = treeModel
-								bestMut = mutName
-								bestZone = zNum
-							end
-						end
-					end
+			local treeModel, dist, mutName = scanZoneForTree(zNum, root)
+			if treeModel then
+				local score = (dist < math.huge) and dist or (zNum * 100)
+				if score < bestScore then
+					bestScore = score
+					bestTree = treeModel
+					bestMut = mutName
+					bestZone = zNum
 				end
 			end
 		end
@@ -807,7 +931,6 @@ local function isGiantFruitItem(fruitItem)
 end
 
 local function isFruitAllowedForPickup(fruitItem)
-	-- Giant fruits are never auto-collected even if Giant trees are whitelisted
 	if isGiantFruitItem(fruitItem) then
 		return false
 	end
@@ -921,6 +1044,7 @@ end
 
 local function chopSingleTree(treeModel, mutName, zoneNum)
 	local chopRemote = getTreeChopRemote()
+	local hitRemote = getTreeHitRemote()
 	if not chopRemote then
 		State.StatusText = "TreeChop remote missing"
 		task.wait(1)
@@ -932,6 +1056,13 @@ local function chopSingleTree(treeModel, mutName, zoneNum)
 	ensureAxeEquipped()
 
 	local tCF = getTreePivotCFrame(treeModel)
+	if not tCF then
+		local fbPos = getZoneFallbackPosition(zoneNum or 1)
+		if fbPos then
+			tCF = CFrame.new(fbPos)
+		end
+	end
+
 	if tCF then
 		State.StatusText = string.format("Teleporting to Z%d %s...", zoneNum or 0, treeModel.Name)
 		reliableTeleport(tCF * CFrame.new(0, 0, 5), 3.5)
@@ -948,12 +1079,17 @@ local function chopSingleTree(treeModel, mutName, zoneNum)
 			local root = getRootPart()
 			if root and (root.Position - currentCF.Position).Magnitude > 14 then
 				reliableTeleport(currentCF * CFrame.new(0, 0, 5), 3.5)
+			else
+				requestStreamPosition(currentCF.Position)
 			end
 		end
 
 		State.StatusText = string.format("Chopping Z%d %s [%s]", zoneNum or 0, treeModel.Name, mutName)
 		pcall(function()
 			chopRemote:FireServer(treeModel)
+			if hitRemote then
+				hitRemote:FireServer(treeModel)
+			end
 		end)
 
 		task.wait(FIXED_HIT_DELAY)
@@ -985,56 +1121,59 @@ local function clearESP()
 	end
 end
 
-local function updateESP()
+local function attachESPToPlayer(plr)
+	if not State.PlayerESPEnabled or plr == LocalPlayer or not plr.Character then return end
+	local root = plr.Character:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	pcall(function()
+		local oldH = ESPFolder:FindFirstChild(plr.Name .. "_Highlight")
+		if oldH then oldH:Destroy() end
+		local oldT = ESPFolder:FindFirstChild(plr.Name .. "_Tag")
+		if oldT then oldT:Destroy() end
+	end)
+
+	local highlight = Instance.new("Highlight")
+	highlight.Name = plr.Name .. "_Highlight"
+	highlight.Adornee = plr.Character
+	highlight.FillColor = Color3.fromRGB(56, 189, 248)
+	highlight.OutlineColor = Color3.fromRGB(248, 250, 252)
+	highlight.FillTransparency = 0.55
+	highlight.OutlineTransparency = 0
+	highlight.Parent = ESPFolder
+
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = plr.Name .. "_Tag"
+	billboard.Adornee = root
+	billboard.Size = UDim2.new(0, 150, 0, 26)
+	billboard.StudsOffset = Vector3.new(0, 3.2, 0)
+	billboard.AlwaysOnTop = true
+	billboard.Parent = ESPFolder
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, 0, 1, 0)
+	label.BackgroundTransparency = 1
+	label.TextColor3 = Color3.fromRGB(248, 250, 252)
+	label.TextStrokeTransparency = 0.35
+	label.Font = Enum.Font.GothamBold
+	label.TextSize = 13
+	label.Text = plr.DisplayName
+	label.Parent = billboard
+end
+
+-- Applied once when enabled or on player/character spawn (no continuous loop)
+local function applyPlayerESPOnce()
 	clearESP()
 	if not State.PlayerESPEnabled then return end
 
 	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= LocalPlayer and plr.Character then
-			local root = plr.Character:FindFirstChild("HumanoidRootPart")
-			if root then
-				local highlight = Instance.new("Highlight")
-				highlight.Name = plr.Name .. "_Highlight"
-				highlight.Adornee = plr.Character
-				highlight.FillColor = Color3.fromRGB(56, 189, 248)
-				highlight.OutlineColor = Color3.fromRGB(248, 250, 252)
-				highlight.FillTransparency = 0.55
-				highlight.OutlineTransparency = 0
-				highlight.Parent = ESPFolder
-
-				local billboard = Instance.new("BillboardGui")
-				billboard.Name = plr.Name .. "_Tag"
-				billboard.Adornee = root
-				billboard.Size = UDim2.new(0, 150, 0, 26)
-				billboard.StudsOffset = Vector3.new(0, 3.2, 0)
-				billboard.AlwaysOnTop = true
-				billboard.Parent = ESPFolder
-
-				local label = Instance.new("TextLabel")
-				label.Size = UDim2.new(1, 0, 1, 0)
-				label.BackgroundTransparency = 1
-				label.TextColor3 = Color3.fromRGB(248, 250, 252)
-				label.TextStrokeTransparency = 0.35
-				label.Font = Enum.Font.GothamBold
-				label.TextSize = 13
-
-				local hum = plr.Character:FindFirstChildOfClass("Humanoid")
-				local hp = hum and math.floor(hum.Health) or 0
-				local maxHp = hum and math.max(1, math.floor(hum.MaxHealth)) or 100
-				local distStuds = 0
-				local myRoot = getRootPart()
-				if myRoot then
-					distStuds = math.floor((myRoot.Position - root.Position).Magnitude)
-				end
-
-				label.Text = string.format("%s [%d/%d HP | %dm]", plr.DisplayName, hp, maxHp, distStuds)
-				label.Parent = billboard
-			end
+		if plr ~= LocalPlayer then
+			attachESPToPlayer(plr)
 		end
 	end
 end
 
-local function applyInstantPrompts(prompt)
+local function applyInstantPromptToInstance(prompt)
 	if not prompt or not prompt:IsA("ProximityPrompt") then return end
 	if SavedPromptDurations[prompt] == nil then
 		SavedPromptDurations[prompt] = prompt.HoldDuration
@@ -1044,10 +1183,11 @@ local function applyInstantPrompts(prompt)
 	end)
 end
 
-local function patchAllPrompts()
+-- Applied once when toggled on (no continuous loop)
+local function applyInstantPromptsOnce()
 	for _, desc in ipairs(Workspace:GetDescendants()) do
 		if desc:IsA("ProximityPrompt") then
-			applyInstantPrompts(desc)
+			applyInstantPromptToInstance(desc)
 		end
 	end
 end
@@ -1373,7 +1513,7 @@ local InstantPromptToggle = PlayerTab:CreateToggle({
 	Callback = function(Value)
 		State.InstantPromptEnabled = Value
 		if Value then
-			patchAllPrompts()
+			applyInstantPromptsOnce()
 		else
 			restorePromptDurations()
 		end
@@ -1405,7 +1545,7 @@ local PlayerESPToggle = PlayerTab:CreateToggle({
 	Flag = "PlayerESPToggle",
 	Callback = function(Value)
 		State.PlayerESPEnabled = Value
-		updateESP()
+		applyPlayerESPOnce()
 		saveStateToDisk()
 	end,
 })
@@ -1497,7 +1637,7 @@ PlayerTab:CreateButton({
 isHydratingUI = false
 saveStateToDisk()
 
--- Input & Protection Listeners
+-- Event-Driven Listeners (No Blinking Loops)
 UserInputService.JumpRequest:Connect(function()
 	if State.InfJumpEnabled then
 		local hum = getHumanoid()
@@ -1520,13 +1660,24 @@ end)
 
 ProximityPromptService.PromptShown:Connect(function(prompt)
 	if State.InstantPromptEnabled and prompt then
-		applyInstantPrompts(prompt)
+		applyInstantPromptToInstance(prompt)
 	end
 end)
 
-Players.PlayerRemoving:Connect(function()
+Workspace.DescendantAdded:Connect(function(desc)
+	if State.InstantPromptEnabled and desc:IsA("ProximityPrompt") then
+		applyInstantPromptToInstance(desc)
+	end
+end)
+
+Players.PlayerRemoving:Connect(function(plr)
 	if State.PlayerESPEnabled then
-		task.defer(updateESP)
+		pcall(function()
+			local h = ESPFolder:FindFirstChild(plr.Name .. "_Highlight")
+			if h then h:Destroy() end
+			local t = ESPFolder:FindFirstChild(plr.Name .. "_Tag")
+			if t then t:Destroy() end
+		end)
 	end
 end)
 
@@ -1535,15 +1686,25 @@ Players.PlayerAdded:Connect(function(plr)
 		plr.CharacterAdded:Connect(function()
 			task.wait(0.25)
 			if State.PlayerESPEnabled then
-				updateESP()
+				attachESPToPlayer(plr)
 			end
 		end)
 	end
 end)
 
--- Continuous Player Enforcement & Periodic Sync
-local lastSlowTick = 0
-RunService.RenderStepped:Connect(function(dt)
+for _, plr in ipairs(Players:GetPlayers()) do
+	if plr ~= LocalPlayer then
+		plr.CharacterAdded:Connect(function()
+			task.wait(0.25)
+			if State.PlayerESPEnabled then
+				attachESPToPlayer(plr)
+			end
+		end)
+	end
+end
+
+-- Continuous Movement & Camera Enforcement
+RunService.RenderStepped:Connect(function()
 	Camera = Workspace.CurrentCamera
 	local char = getCharacter()
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1578,17 +1739,6 @@ RunService.RenderStepped:Connect(function(dt)
 		pcall(function()
 			LocalPlayer.CameraMaxZoomDistance = State.MaxZoom
 		end)
-	end
-
-	lastSlowTick += dt
-	if lastSlowTick >= 0.5 then
-		lastSlowTick = 0
-		if State.InstantPromptEnabled then
-			patchAllPrompts()
-		end
-		if State.PlayerESPEnabled then
-			updateESP()
-		end
 	end
 end)
 
@@ -1658,14 +1808,14 @@ if State.Enabled then
 	end
 end
 if State.InstantPromptEnabled then
-	patchAllPrompts()
+	applyInstantPromptsOnce()
 end
 if State.PlayerESPEnabled then
-	updateESP()
+	applyPlayerESPOnce()
 end
 
 Rayfield:Notify({
-	Title = "Chop & Grow | Auto Farm v1.9",
-	Content = "Giant fruit skip, strict fruit unhold, & 3s Auto Train ready.",
+	Title = "Chop & Grow | Auto Farm v2.0",
+	Content = "Far-zone streaming, saved config across updates, & no-blink visuals active.",
 	Duration = 4
 })

@@ -1,5 +1,5 @@
--- Draft 3: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
--- Updates: Multi-Select Zones, Chocolate Tree Auto-Chop (Zone-Linked + Fruit Whitelist Check), Auto-Save/Restore State
+-- Draft 4: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
+-- Updates: Minimum Giant % Whitelist Filter + Return to Last Position After Round/Fruit
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -12,16 +12,16 @@ local LocalPlayer = Players.LocalPlayer
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
 
 local CONFIG_FOLDER = "MozartCrescendo_ChopGrow"
-local STATE_FILE = CONFIG_FOLDER .. "/Draft3_State.json"
+local STATE_FILE = CONFIG_FOLDER .. "/Draft4_State.json"
 
 local Window = Rayfield:CreateWindow({
-    Name = "Chop & Grow | Auto Farm (Draft 3)",
+    Name = "Chop & Grow | Auto Farm (Draft 4)",
     LoadingTitle = "Chop a Tree and Grow an Egg",
-    LoadingSubtitle = "Auto Chop & Fruit Collector v0.3",
+    LoadingSubtitle = "Auto Chop & Fruit Collector v0.4",
     ConfigurationSaving = {
         Enabled = true,
         FolderName = CONFIG_FOLDER,
-        FileName = "Draft3_Config"
+        FileName = "Draft4_Config"
     },
     KeySystem = false
 })
@@ -75,8 +75,11 @@ local State = {
     SelectedZones = {"All Zones"},
     MutationMode = "Any Tree", -- "Any Tree", "Mutated Only", "Selected Mutations"
     SelectedMutations = {},
+    MinGiantPercent = 0, -- Minimum Giant % required (0 to 1000), e.g., 600 for >600%
     AutoChopChocolate = false,
-    ReturnToSafeAfterFruit = true,
+    ReturnToSafeAfterFruit = false,
+    ReturnToLastPosition = true,
+    LastPositionCFrame = nil,
     FruitsCollectedSession = 0,
     ChocolateTreesChopped = 0,
     SafeCFrame = nil,
@@ -119,8 +122,10 @@ local function saveStateToDisk()
         SelectedZones = State.SelectedZones,
         MutationMode = State.MutationMode,
         SelectedMutations = State.SelectedMutations,
+        MinGiantPercent = State.MinGiantPercent,
         AutoChopChocolate = State.AutoChopChocolate,
         ReturnToSafeAfterFruit = State.ReturnToSafeAfterFruit,
+        ReturnToLastPosition = State.ReturnToLastPosition,
         SafeCFrame = serializeCFrame(State.SafeCFrame),
     }
 
@@ -146,8 +151,12 @@ local function loadStateFromDisk()
     if type(data.SelectedZones) == "table" then State.SelectedZones = data.SelectedZones end
     if type(data.MutationMode) == "string" then State.MutationMode = data.MutationMode end
     if type(data.SelectedMutations) == "table" then State.SelectedMutations = data.SelectedMutations end
+    if type(data.MinGiantPercent) == "number" then
+        State.MinGiantPercent = math.clamp(data.MinGiantPercent, 0, 1000)
+    end
     if type(data.AutoChopChocolate) == "boolean" then State.AutoChopChocolate = data.AutoChopChocolate end
     if type(data.ReturnToSafeAfterFruit) == "boolean" then State.ReturnToSafeAfterFruit = data.ReturnToSafeAfterFruit end
+    if type(data.ReturnToLastPosition) == "boolean" then State.ReturnToLastPosition = data.ReturnToLastPosition end
 
     local loadedCF = deserializeCFrame(data.SafeCFrame)
     if loadedCF then
@@ -224,7 +233,7 @@ local function ensureAxeEquipped()
     return isAxeEquipped()
 end
 
--- Movement & Safe Zone Helpers
+-- Movement, Last Position & Safe Zone Helpers
 local function teleportToCFrame(cf)
     local root = getRootPart()
     if not root or not cf then return end
@@ -258,15 +267,38 @@ local function returnToSafeZone()
     if safeCF then
         State.StatusText = "Returning to Safe Zone..."
         teleportToCFrame(safeCF)
-        task.wait(0.25)
+        task.wait(0.2)
     end
+end
+
+local function captureLastPositionIfNeeded()
+    if not State.ReturnToLastPosition then return end
+    local root = getRootPart()
+    if not root then return end
+
+    local safeCF = getDefaultSafeCFrame()
+    -- Avoid overwriting last position with the safe zone CFrame if we're already sitting right on it
+    if safeCF and (root.Position - safeCF.Position).Magnitude < 12 then
+        return
+    end
+    State.LastPositionCFrame = root.CFrame
+end
+
+local function returnToLastPosition()
+    if not State.ReturnToLastPosition or not State.LastPositionCFrame then
+        return false
+    end
+    State.StatusText = "Returning to Last Position..."
+    teleportToCFrame(State.LastPositionCFrame)
+    task.wait(0.2)
+    return true
 end
 
 -- Zone & Mutation Helpers
 local function isZoneWhitelisted(zoneNum)
     local selList = State.SelectedZones
     if type(selList) ~= "table" or #selList == 0 then
-        return true -- Empty selection defaults to all zones
+        return true
     end
     for _, entry in ipairs(selList) do
         if entry == "All Zones" then
@@ -278,6 +310,63 @@ local function isZoneWhitelisted(zoneNum)
         end
     end
     return false
+end
+
+-- Extracts numeric Giant % if present on an instance (returns nil when no numeric scale attribute exists)
+local function getGiantPercentValue(inst)
+    if not inst then return nil end
+
+    local attrCandidates = {
+        "GiantPercent",
+        "GiantPct",
+        "GiantScale",
+        "GiantBonus",
+        "GiantMultiplier",
+        "GiantMult",
+        "SizePercent",
+        "Giant",
+    }
+
+    for _, key in ipairs(attrCandidates) do
+        local val = inst:GetAttribute(key)
+        if type(val) == "number" then
+            if key == "Giant" and val <= 1 then
+                return nil -- boolean-like 0 or 1 flag without percentage scale
+            end
+            -- If stored as a multiplier like 6.5 (650%) vs raw percent like 650:
+            -- Giant variants range from +100% to +1000%; values > 25 are treated as already in %
+            if val > 25 then
+                return val
+            elseif val >= 1 and val <= 25 and (key:lower():find("mult") or key:lower():find("scale")) then
+                return val * 100
+            elseif val > 1 then
+                return val
+            end
+        elseif type(val) == "string" then
+            local num = tonumber(val:match("([%d%.]+)"))
+            if num then
+                return num > 25 and num or (num * 100)
+            end
+        end
+    end
+
+    return nil
+end
+
+local function passesGiantThreshold(inst, mutName)
+    if mutName ~= "Giant" then
+        return true
+    end
+    local minReq = tonumber(State.MinGiantPercent) or 0
+    if minReq <= 0 then
+        return true
+    end
+    local pct = getGiantPercentValue(inst)
+    if pct == nil then
+        -- No numeric Giant % attribute exposed on this instance; allow rather than dropping silently
+        return true
+    end
+    return pct >= minReq
 end
 
 local function extractMutationFromInstance(inst)
@@ -293,23 +382,23 @@ local function extractMutationFromInstance(inst)
     return "Normal"
 end
 
-local function isMutationWhitelistedForFruit(mutName)
+local function isMutationWhitelistedForFruit(mutName, inst)
     if State.MutationMode == "Any Tree" then
-        return true
+        return passesGiantThreshold(inst, mutName)
     elseif State.MutationMode == "Mutated Only" then
-        return mutName ~= "Normal"
+        return (mutName ~= "Normal") and passesGiantThreshold(inst, mutName)
     elseif State.MutationMode == "Selected Mutations" then
         if #State.SelectedMutations == 0 then
-            return true
+            return passesGiantThreshold(inst, mutName)
         end
         for _, wanted in ipairs(State.SelectedMutations) do
             if mutName == wanted then
-                return true
+                return passesGiantThreshold(inst, mutName)
             end
         end
         return false
     end
-    return true
+    return passesGiantThreshold(inst, mutName)
 end
 
 local function isChocolateWhitelistedForFruit()
@@ -330,11 +419,10 @@ local function isChocolateWhitelistedForFruit()
 end
 
 local function canChopTree(treeModel, mutName)
-    -- If Chocolate tree auto-chop is enabled, allow Chocolate trees within whitelisted zones
     if State.AutoChopChocolate and mutName == "Chocolate" then
         return true
     end
-    return isMutationWhitelistedForFruit(mutName)
+    return isMutationWhitelistedForFruit(mutName, treeModel)
 end
 
 local function isTreeChopable(treeModel)
@@ -393,7 +481,7 @@ local function findNextTree()
     return bestTree, bestMut, bestZone
 end
 
--- Fruit Pickup Helpers (Max 1 Fruit per Cycle + Whitelist Check)
+-- Fruit Pickup Helpers (Max 1 Fruit per Cycle + Whitelist & Giant % Check)
 local function findFruitPrompt(fruitInst)
     for _, desc in ipairs(fruitInst:GetDescendants()) do
         if desc:IsA("ProximityPrompt") then
@@ -441,11 +529,9 @@ local function isFruitAllowedForPickup(fruitItem)
     end
 
     if rawMut ~= nil and rawMut ~= "" and rawMut ~= "Normal" then
-        return isMutationWhitelistedForFruit(fruitMut)
+        return isMutationWhitelistedForFruit(fruitMut, fruitItem)
     end
 
-    -- If in "Mutated Only" or "Selected Mutations" mode and no mutation attribute is present on the ground fruit,
-    -- only allow if unmutated/unknown is permitted (or if Chocolate is whitelisted and fruit name implies Chocolate)
     if State.MutationMode == "Mutated Only" then
         return false
     elseif State.MutationMode == "Selected Mutations" and #State.SelectedMutations > 0 then
@@ -491,6 +577,8 @@ local function collectOneFruit()
     local fCF = getFruitPosition(fruitItem, prompt)
     if not fCF then return false end
 
+    captureLastPositionIfNeeded()
+
     State.StatusText = "Picking up fruit: " .. fruitItem.Name
     teleportToCFrame(fCF)
 
@@ -511,6 +599,8 @@ local function collectOneFruit()
         State.FruitsCollectedSession += 1
         if State.ReturnToSafeAfterFruit then
             returnToSafeZone()
+        elseif State.ReturnToLastPosition then
+            returnToLastPosition()
         end
         return true
     end
@@ -526,6 +616,8 @@ local function chopSingleTree(treeModel, mutName, zoneNum)
         task.wait(1)
         return false
     end
+
+    captureLastPositionIfNeeded()
 
     local tCF = getTreePivotCFrame(treeModel)
     if tCF then
@@ -562,7 +654,7 @@ local function chopSingleTree(treeModel, mutName, zoneNum)
     return true
 end
 
--- Main Loop: Whitelisted Fruit Priority First -> Chop Whitelisted Trees / Chocolate Trees -> Max 1 Fruit & Return Safe
+-- Main Loop: Whitelisted Fruit Priority First -> Chop Whitelisted Trees / Chocolate Trees -> Return
 task.spawn(function()
     while true do
         if State.Enabled then
@@ -584,15 +676,17 @@ task.spawn(function()
             if treeModel then
                 chopSingleTree(treeModel, mutName, zoneNum)
 
-                -- Only pick up dropped fruit if allowed by fruit mutation whitelist
-                -- (e.g. Chocolate trees chopped for Chocolate currency when Chocolate fruit isn't whitelisted won't be picked/banked)
-                collectOneFruit()
+                -- Collect dropped fruit if allowed (returns to Safe Zone or Last Position inside collectOneFruit)
+                local collectedAfterChop = collectOneFruit()
+                if not collectedAfterChop and State.ReturnToLastPosition then
+                    returnToLastPosition()
+                end
             else
                 State.StatusText = "No matching fruits or standing trees in selected zones"
                 task.wait(1.0)
             end
         else
-            State.StatusText = State.Enabled and "Idle" or "Stopped"
+            State.StatusText = "Stopped"
             task.wait(0.25)
         end
     end
@@ -619,13 +713,14 @@ end)
 
 isHydratingUI = true
 
-local AutoFarmToggle = FarmTab:CreateToggle({
+FarmTab:CreateToggle({
     Name = "Auto Chop & Collect Fruits",
     CurrentValue = State.Enabled,
     Flag = "AutoChopToggle",
     Callback = function(Value)
         State.Enabled = Value
         if Value then
+            captureLastPositionIfNeeded()
             ensureAxeEquipped()
         else
             State.StatusText = "Stopped"
@@ -634,7 +729,7 @@ local AutoFarmToggle = FarmTab:CreateToggle({
     end,
 })
 
-local ChocolateToggle = FarmTab:CreateToggle({
+FarmTab:CreateToggle({
     Name = "Auto Chop Chocolate Trees (Event Currency)",
     CurrentValue = State.AutoChopChocolate,
     Flag = "AutoChopChocolateToggle",
@@ -644,7 +739,7 @@ local ChocolateToggle = FarmTab:CreateToggle({
     end,
 })
 
-local ZoneDropdown = FarmTab:CreateDropdown({
+FarmTab:CreateDropdown({
     Name = "Target Zones (Multi-Select)",
     Options = ZONE_OPTIONS,
     CurrentOption = State.SelectedZones,
@@ -656,7 +751,7 @@ local ZoneDropdown = FarmTab:CreateDropdown({
     end,
 })
 
-local MutModeDropdown = FarmTab:CreateDropdown({
+FarmTab:CreateDropdown({
     Name = "Fruit / Tree Mutation Filter Mode",
     Options = {"Any Tree", "Mutated Only", "Selected Mutations"},
     CurrentOption = {State.MutationMode},
@@ -668,7 +763,7 @@ local MutModeDropdown = FarmTab:CreateDropdown({
     end,
 })
 
-local TargetMutsDropdown = FarmTab:CreateDropdown({
+FarmTab:CreateDropdown({
     Name = "Whitelisted Mutations (14 + Giant)",
     Options = MUTATIONS,
     CurrentOption = State.SelectedMutations,
@@ -680,7 +775,33 @@ local TargetMutsDropdown = FarmTab:CreateDropdown({
     end,
 })
 
-local ReturnSafeToggle = FarmTab:CreateToggle({
+FarmTab:CreateInput({
+    Name = "Min Giant % Threshold (0 - 1000)",
+    CurrentValue = tostring(State.MinGiantPercent),
+    PlaceholderText = "e.g. 600 for 600%+ Giant",
+    RemoveTextAfterFocusLost = false,
+    Flag = "MinGiantPercentInput",
+    Callback = function(Text)
+        local cleaned = tostring(Text):gsub("%%", ""):gsub("%+", "")
+        local num = tonumber(cleaned)
+        if num then
+            State.MinGiantPercent = math.clamp(num, 0, 1000)
+            saveStateToDisk()
+        end
+    end,
+})
+
+FarmTab:CreateToggle({
+    Name = "Return to Last Position After Round/Fruit",
+    CurrentValue = State.ReturnToLastPosition,
+    Flag = "ReturnLastPosToggle",
+    Callback = function(Value)
+        State.ReturnToLastPosition = Value
+        saveStateToDisk()
+    end,
+})
+
+FarmTab:CreateToggle({
     Name = "Return to Safe Zone After 1 Fruit",
     CurrentValue = State.ReturnToSafeAfterFruit,
     Flag = "ReturnAfterFruitToggle",
@@ -717,11 +838,12 @@ isHydratingUI = false
 saveStateToDisk()
 
 if State.Enabled then
+    captureLastPositionIfNeeded()
     ensureAxeEquipped()
 end
 
 Rayfield:Notify({
-    Title = "Draft 3 Loaded",
-    Content = State.Enabled and "Restored previous active state & selections." or "Restored saved selections.",
+    Title = "Draft 4 Loaded",
+    Content = "Giant % filter & Last Position return active.",
     Duration = 4
 })

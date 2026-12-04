@@ -1,0 +1,76 @@
+GAME: Chop a Tree and Grow an Egg
+PLACE_ID: 86473586185495
+DUMP_FILE: workspace/dump_86473586185495_1796368543.txt
+
+=== REMOTES: ReplicatedStorage.EggGame.Remotes ===
+[Tree & Training]
+- TreeChop (RemoteEvent)
+- TreeHit (RemoteEvent)
+- TreeFell (RemoteEvent)
+- TrainHit (RemoteEvent)
+- TrainUpgrade (RemoteEvent)
+- ChocolateEarned (RemoteEvent)
+
+[Eggs, Hatching, Feeding & Pets]
+- EggFed (RemoteEvent)
+- DivineFeed (RemoteEvent)
+- DivineCue (RemoteEvent)
+- HatchEgg (RemoteEvent)
+- HatchOneTarget (RemoteEvent)
+- HatchReveal (RemoteEvent)
+- TakePet (RemoteEvent)
+- SellPets (RemoteEvent)
+- UpgradePen (RemoteEvent)
+- BaseSkin (RemoteEvent)
+- ClaimIndex (RemoteEvent)
+- IndexSeen (RemoteEvent)
+- OfflineEarnings (RemoteEvent)
+
+[Shops, Mounts, Quests, Gifts & Travel]
+- AxeShop (RemoteFunction)
+- MountShop (RemoteFunction)
+- ChristmasShop (RemoteFunction)
+- Daily (RemoteFunction)
+- MountEggReveal (RemoteEvent)
+- ChristmasLimited (RemoteEvent)
+- MoonEgg (RemoteEvent)
+- FreeGift (RemoteEvent)
+- GiftEvent (RemoteEvent)
+- ClaimQuest (RemoteEvent)
+- Trade (RemoteEvent)
+- Offer (RemoteEvent)
+- Trail (RemoteEvent)
+- Travel (RemoteEvent)
+
+[Ignore / Noise]
+- Memory (fires ~every 2m with float arg)
+- Settings, Device, BadgeWon, MountViews, GuideStep, GuideToggle, AdminAnnounce, FunnelReport, QuitTrack
+
+=== WORKSPACE PATHS & INTERACTABLES ===
+- Plots: Workspace.Plots.Plot1 .. Plot3
+- Incubators: Workspace.Plots.PlotX.Incubators.Incubator1..4.ControlPanel.PromptAttachment
+  * Prompt "Take egg" (Hold 0.60)
+  * Prompt "Steal egg" (Hold 0.00) [Robux prompt]
+- Plot Eggs: Workspace.Plots.PlotX.Eggs.<EggName>.Mesh (e.g., Crystal Egg, Imperial Egg, Cosmic Egg)
+  * ClickDetector (MaxDist 60.0)
+  * Prompt "Hatch" (Hold 0.00)
+  * Prompt "Hatch now" (Hold 0.00) [Robux prompt]
+- Upgrade Boards:
+  * Workspace.Plots.PlotX.Base.Training.TrainingSign.Board -> Prompt "Upgrade" (Hold 0.40)
+  * Workspace.Plots.PlotX.Incubators.UpgradeSign1..4.Board -> Prompt "Upgrade" (Hold 0.40)
+  * Workspace.Plots.PlotX.Incubators.PenSign.Board -> Prompt "Upgrade Pen" (Hold 0.40)
+
+=== KEY SCRIPTS TO DECOMPILE FOR EXACT ARGS ===
+[ReplicatedStorage]
+- Shared.Config (~58.5k), EggGame.Config (~41.8k)
+- Shared.PetOdds (~10.6k), Shared.BaseLayout (~2.3k), Shared.BaseBuilder (~41.7k), Shared.Gifts (~4.6k)
+- EggGame.Trees (~6.3k), EggGame.Zones (~3.3k), EggGame.Mountains (~2.7k), EggGame.Shop (~14.0k), EggGame.Quests (~8.7k), EggGame.Mounts (~7.5k), EggGame.HatchOne (~1.8k), EggGame.TouchHold (~2.9k), EggGame.BatHitbox (~5.4k)
+
+[StarterPlayer.StarterPlayerScripts]
+- Trees/Fruit/Axe: TreeClient (~69.0k), FruitConveyorClient (~2.4k), TimedFruitsClient (~9.7k), Client.Controllers.FruitRun (~7.0k), Client.UI.AutoSwing (~8.7k), AxeShopClient (~31.7k), BatSwingClient (~6.1k)
+- Eggs/Feed/Hatch/Pets/Mounts: EggTapClient (~6.0k), IncubatorClient (~7.1k), EggXPClient (~2.8k), Client.Controllers.EggGrow (~10.6k), Client.Controllers.EggFeed (~49.7k), Client.Controllers.MoonEgg (~10.7k), Client.Controllers.HatchReveal (~58.0k), Client.UI.PenMenu (~29.5k), Client.UI.SellMenu (~20.6k), MountShopClient (~39.6k), MountRideClient (~21.8k), MountEggRevealClient (~18.0k)
+- Shops/Quests/Gifts/Travel: ShopMenu (~91.8k), QuestClient (~26.4k), Client.UI.QuestPanel (~31.9k), Client.UI.FreeGift (~13.2k), Client.UI.DailyGifts (~55.8k), ChristmasShopClient (~98.6k), ChocolatePopClient (~4.2k), Client.UI.Boosts (~10.7k), Client.UI.TravelButtons (~8.8k)
+
+=== STILL NEEDED FOR SCRIPTING ===
+- Exact remote args (from RemoteSpy or decompiled scripts) for: TreeHit/TreeChop/TreeFell, TrainHit, EggFed/DivineFeed, HatchEgg/HatchOneTarget, TakePet/SellPets/UpgradePen, AxeShop/ClaimQuest/FreeGift/Daily
+```[cite: 1, 2, 3, 4, 14, 15, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 36, 37, 38, 39, 40, 41]

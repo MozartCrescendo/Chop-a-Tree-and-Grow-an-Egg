@@ -1,23 +1,27 @@
--- Draft 2: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
--- Focus: Fruit-First Priority, Smart Axe Equip, 0.01s Chop Loop, 1-Fruit Max + Return to Safe Zone
+-- Draft 3: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
+-- Updates: Multi-Select Zones, Chocolate Tree Auto-Chop (Zone-Linked + Fruit Whitelist Check), Auto-Save/Restore State
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 
 -- Load Rayfield UI
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
 
+local CONFIG_FOLDER = "MozartCrescendo_ChopGrow"
+local STATE_FILE = CONFIG_FOLDER .. "/Draft3_State.json"
+
 local Window = Rayfield:CreateWindow({
-    Name = "Chop & Grow | Auto Farm (Draft 2)",
+    Name = "Chop & Grow | Auto Farm (Draft 3)",
     LoadingTitle = "Chop a Tree and Grow an Egg",
-    LoadingSubtitle = "Auto Chop & Fruit Collector v0.2",
+    LoadingSubtitle = "Auto Chop & Fruit Collector v0.3",
     ConfigurationSaving = {
         Enabled = true,
-        FolderName = "MozartCrescendo_ChopGrow",
-        FileName = "Draft2_Config"
+        FolderName = CONFIG_FOLDER,
+        FileName = "Draft3_Config"
     },
     KeySystem = false
 })
@@ -25,7 +29,7 @@ local Window = Rayfield:CreateWindow({
 local FarmTab = Window:CreateTab("Auto Farm", 4483362458)
 
 -- Game Data
-local ZONES = {
+local ZONE_OPTIONS = {
     "All Zones",
     "Zone 1 - Apple Orchard",
     "Zone 2 - Banana Beach",
@@ -68,14 +72,90 @@ local FIXED_HIT_DELAY = 0.01
 -- Runtime State
 local State = {
     Enabled = false,
-    SelectedZone = "All Zones",
+    SelectedZones = {"All Zones"},
     MutationMode = "Any Tree", -- "Any Tree", "Mutated Only", "Selected Mutations"
     SelectedMutations = {},
-    ReturnToSafeAfterFruit = true, -- Max 1 fruit per run, then return to safe zone
+    AutoChopChocolate = false,
+    ReturnToSafeAfterFruit = true,
     FruitsCollectedSession = 0,
+    ChocolateTreesChopped = 0,
     SafeCFrame = nil,
     StatusText = "Idle",
 }
+
+local isHydratingUI = false
+
+-- Persistence Helpers (Survives Re-Execution)
+local function ensureFolderExists()
+    if type(isfolder) == "function" and type(makefolder) == "function" then
+        pcall(function()
+            if not isfolder(CONFIG_FOLDER) then
+                makefolder(CONFIG_FOLDER)
+            end
+        end)
+    end
+end
+
+local function serializeCFrame(cf)
+    if not cf then return nil end
+    return { cf:GetComponents() }
+end
+
+local function deserializeCFrame(tbl)
+    if type(tbl) == "table" and #tbl == 12 then
+        local ok, cf = pcall(CFrame.new, unpack(tbl))
+        if ok then return cf end
+    end
+    return nil
+end
+
+local function saveStateToDisk()
+    if isHydratingUI then return end
+    if type(writefile) ~= "function" then return end
+    ensureFolderExists()
+
+    local payload = {
+        Enabled = State.Enabled,
+        SelectedZones = State.SelectedZones,
+        MutationMode = State.MutationMode,
+        SelectedMutations = State.SelectedMutations,
+        AutoChopChocolate = State.AutoChopChocolate,
+        ReturnToSafeAfterFruit = State.ReturnToSafeAfterFruit,
+        SafeCFrame = serializeCFrame(State.SafeCFrame),
+    }
+
+    pcall(function()
+        writefile(STATE_FILE, HttpService:JSONEncode(payload))
+    end)
+end
+
+local function loadStateFromDisk()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
+    local okExists, exists = pcall(isfile, STATE_FILE)
+    if not okExists or not exists then return end
+
+    local okRead, raw = pcall(readfile, STATE_FILE)
+    if not okRead or type(raw) ~= "string" or raw == "" then return end
+
+    local okDecode, data = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not okDecode or type(data) ~= "table" then return end
+
+    if type(data.Enabled) == "boolean" then State.Enabled = data.Enabled end
+    if type(data.SelectedZones) == "table" then State.SelectedZones = data.SelectedZones end
+    if type(data.MutationMode) == "string" then State.MutationMode = data.MutationMode end
+    if type(data.SelectedMutations) == "table" then State.SelectedMutations = data.SelectedMutations end
+    if type(data.AutoChopChocolate) == "boolean" then State.AutoChopChocolate = data.AutoChopChocolate end
+    if type(data.ReturnToSafeAfterFruit) == "boolean" then State.ReturnToSafeAfterFruit = data.ReturnToSafeAfterFruit end
+
+    local loadedCF = deserializeCFrame(data.SafeCFrame)
+    if loadedCF then
+        State.SafeCFrame = loadedCF
+    end
+end
+
+loadStateFromDisk()
 
 -- Resolve Remotes & Folders safely
 local function getRemotesFolder()
@@ -182,11 +262,22 @@ local function returnToSafeZone()
     end
 end
 
--- Mutation & Target Helpers
-local function getZoneNumberFromSelection(sel)
-    if not sel or sel == "All Zones" then return nil end
-    local numStr = sel:match("^Zone%s+(%d+)")
-    return numStr and tonumber(numStr) or nil
+-- Zone & Mutation Helpers
+local function isZoneWhitelisted(zoneNum)
+    local selList = State.SelectedZones
+    if type(selList) ~= "table" or #selList == 0 then
+        return true -- Empty selection defaults to all zones
+    end
+    for _, entry in ipairs(selList) do
+        if entry == "All Zones" then
+            return true
+        end
+        local numStr = tostring(entry):match("^Zone%s+(%d+)")
+        if numStr and tonumber(numStr) == zoneNum then
+            return true
+        end
+    end
+    return false
 end
 
 local function extractMutationFromInstance(inst)
@@ -202,7 +293,7 @@ local function extractMutationFromInstance(inst)
     return "Normal"
 end
 
-local function matchesMutationName(mutName)
+local function isMutationWhitelistedForFruit(mutName)
     if State.MutationMode == "Any Tree" then
         return true
     elseif State.MutationMode == "Mutated Only" then
@@ -219,6 +310,31 @@ local function matchesMutationName(mutName)
         return false
     end
     return true
+end
+
+local function isChocolateWhitelistedForFruit()
+    if State.MutationMode == "Any Tree" or State.MutationMode == "Mutated Only" then
+        return true
+    elseif State.MutationMode == "Selected Mutations" then
+        if #State.SelectedMutations == 0 then
+            return true
+        end
+        for _, wanted in ipairs(State.SelectedMutations) do
+            if wanted == "Chocolate" then
+                return true
+            end
+        end
+        return false
+    end
+    return false
+end
+
+local function canChopTree(treeModel, mutName)
+    -- If Chocolate tree auto-chop is enabled, allow Chocolate trees within whitelisted zones
+    if State.AutoChopChocolate and mutName == "Chocolate" then
+        return true
+    end
+    return isMutationWhitelistedForFruit(mutName)
 end
 
 local function isTreeChopable(treeModel)
@@ -245,27 +361,27 @@ end
 
 local function findNextTree()
     local treeZones = getTreeZonesFolder()
-    if not treeZones then return nil, nil end
+    if not treeZones then return nil, nil, nil end
 
-    local targetZoneNum = getZoneNumberFromSelection(State.SelectedZone)
     local root = getRootPart()
-    local bestTree, bestDist, bestMut = nil, math.huge, "Normal"
+    local bestTree, bestDist, bestMut, bestZone = nil, math.huge, "Normal", nil
 
     for zNum = 1, 17 do
-        if not targetZoneNum or zNum == targetZoneNum then
+        if isZoneWhitelisted(zNum) then
             local zoneFolder = treeZones:FindFirstChild("Zone" .. zNum)
             local treesFolder = zoneFolder and zoneFolder:FindFirstChild("Trees")
             if treesFolder then
                 for _, treeModel in ipairs(treesFolder:GetChildren()) do
                     if treeModel:IsA("Model") and isTreeChopable(treeModel) then
                         local mutName = extractMutationFromInstance(treeModel)
-                        if matchesMutationName(mutName) then
+                        if canChopTree(treeModel, mutName) then
                             local tCF = getTreePivotCFrame(treeModel)
-                            local dist = (root and tCF) and (root.Position - tCF.Position).Magnitude or zNum * 100
+                            local dist = (root and tCF) and (root.Position - tCF.Position).Magnitude or (zNum * 100)
                             if dist < bestDist then
                                 bestDist = dist
                                 bestTree = treeModel
                                 bestMut = mutName
+                                bestZone = zNum
                             end
                         end
                     end
@@ -274,10 +390,10 @@ local function findNextTree()
         end
     end
 
-    return bestTree, bestMut
+    return bestTree, bestMut, bestZone
 end
 
--- Fruit Pickup Helpers (Max 1 Fruit per Cycle)
+-- Fruit Pickup Helpers (Max 1 Fruit per Cycle + Whitelist Check)
 local function findFruitPrompt(fruitInst)
     for _, desc in ipairs(fruitInst:GetDescendants()) do
         if desc:IsA("ProximityPrompt") then
@@ -314,6 +430,31 @@ local function triggerPromptSafe(prompt)
     return false
 end
 
+local function isFruitAllowedForPickup(fruitItem)
+    local rawMut = fruitItem:GetAttribute("Mutation")
+    local fruitMut = (type(rawMut) == "string" and rawMut ~= "" and rawMut ~= "Normal")
+        and rawMut
+        or extractMutationFromInstance(fruitItem)
+
+    if fruitMut == "Chocolate" and not isChocolateWhitelistedForFruit() then
+        return false
+    end
+
+    if rawMut ~= nil and rawMut ~= "" and rawMut ~= "Normal" then
+        return isMutationWhitelistedForFruit(fruitMut)
+    end
+
+    -- If in "Mutated Only" or "Selected Mutations" mode and no mutation attribute is present on the ground fruit,
+    -- only allow if unmutated/unknown is permitted (or if Chocolate is whitelisted and fruit name implies Chocolate)
+    if State.MutationMode == "Mutated Only" then
+        return false
+    elseif State.MutationMode == "Selected Mutations" and #State.SelectedMutations > 0 then
+        return false
+    end
+
+    return true
+end
+
 local function findPriorityFruit()
     local gf = getGroundFruitsFolder()
     if not gf then return nil, nil end
@@ -322,28 +463,15 @@ local function findPriorityFruit()
     local bestFruit, bestDist, bestPrompt = nil, math.huge, nil
 
     for _, fruitItem in ipairs(gf:GetChildren()) do
-        if fruitItem and fruitItem.Parent then
-            -- Ground fruit may carry a Mutation/Giant attribute, or fall back to Any when none is set
-            local rawMut = fruitItem:GetAttribute("Mutation")
-            local fruitMut = (type(rawMut) == "string" and rawMut ~= "" and rawMut ~= "Normal")
-                and rawMut
-                or extractMutationFromInstance(fruitItem)
-
-            local allowed = true
-            if rawMut ~= nil and rawMut ~= "" then
-                allowed = matchesMutationName(fruitMut)
-            end
-
-            if allowed then
-                local prompt = findFruitPrompt(fruitItem)
-                local fCF = getFruitPosition(fruitItem, prompt)
-                if fCF then
-                    local dist = root and (root.Position - fCF.Position).Magnitude or 0
-                    if dist < bestDist then
-                        bestDist = dist
-                        bestFruit = fruitItem
-                        bestPrompt = prompt
-                    end
+        if fruitItem and fruitItem.Parent and isFruitAllowedForPickup(fruitItem) then
+            local prompt = findFruitPrompt(fruitItem)
+            local fCF = getFruitPosition(fruitItem, prompt)
+            if fCF then
+                local dist = root and (root.Position - fCF.Position).Magnitude or 0
+                if dist < bestDist then
+                    bestDist = dist
+                    bestFruit = fruitItem
+                    bestPrompt = prompt
                 end
             end
         end
@@ -352,7 +480,7 @@ local function findPriorityFruit()
     return bestFruit, bestPrompt
 end
 
--- Picks up at most 1 fruit and returns true if collected
+-- Picks up at most 1 whitelisted fruit and returns true if collected
 local function collectOneFruit()
     local fruitItem, prompt = findPriorityFruit()
     if not fruitItem then
@@ -390,8 +518,8 @@ local function collectOneFruit()
     return false
 end
 
--- Chop One Tree Until Depleted or Timeout
-local function chopSingleTree(treeModel, mutName)
+-- Chop One Tree Completely Until Depleted or Timeout
+local function chopSingleTree(treeModel, mutName, zoneNum)
     local chopRemote = getTreeChopRemote()
     if not chopRemote then
         State.StatusText = "TreeChop remote missing"
@@ -405,7 +533,7 @@ local function chopSingleTree(treeModel, mutName)
     end
 
     local startTime = os.clock()
-    local maxChopDuration = 12
+    local maxChopDuration = 15
 
     while State.Enabled and isTreeChopable(treeModel) and (os.clock() - startTime) < maxChopDuration do
         ensureAxeEquipped()
@@ -418,7 +546,7 @@ local function chopSingleTree(treeModel, mutName)
             end
         end
 
-        State.StatusText = string.format("Chopping %s [%s]", treeModel.Name, mutName)
+        State.StatusText = string.format("Chopping Z%d %s [%s]", zoneNum or 0, treeModel.Name, mutName)
         pcall(function()
             chopRemote:FireServer(treeModel)
         end)
@@ -426,17 +554,21 @@ local function chopSingleTree(treeModel, mutName)
         task.wait(FIXED_HIT_DELAY)
     end
 
+    if mutName == "Chocolate" then
+        State.ChocolateTreesChopped += 1
+    end
+
     task.wait(0.25)
     return true
 end
 
--- Main Loop: Fruit Priority First -> Chop Whitelisted Trees Second -> Max 1 Fruit & Return Safe
+-- Main Loop: Whitelisted Fruit Priority First -> Chop Whitelisted Trees / Chocolate Trees -> Max 1 Fruit & Return Safe
 task.spawn(function()
     while true do
         if State.Enabled then
             ensureAxeEquipped()
 
-            -- Priority 1: Collect available ground fruit first (max 1 per cycle)
+            -- Priority 1: Collect available whitelisted ground fruit first (max 1 per cycle)
             local pickedFruit = collectOneFruit()
             if pickedFruit then
                 continue
@@ -447,19 +579,20 @@ task.spawn(function()
                 continue
             end
 
-            -- Priority 2: No whitelisted ground fruit available -> find and chop a whitelisted tree
-            local treeModel, mutName = findNextTree()
+            -- Priority 2: No whitelisted ground fruit available -> find and chop a matching tree in whitelisted zones
+            local treeModel, mutName, zoneNum = findNextTree()
             if treeModel then
-                chopSingleTree(treeModel, mutName)
+                chopSingleTree(treeModel, mutName, zoneNum)
 
-                -- Immediately check if chopping dropped a fruit so we grab it (max 1) and return safe
+                -- Only pick up dropped fruit if allowed by fruit mutation whitelist
+                -- (e.g. Chocolate trees chopped for Chocolate currency when Chocolate fruit isn't whitelisted won't be picked/banked)
                 collectOneFruit()
             else
-                State.StatusText = "No matching fruits or standing trees"
+                State.StatusText = "No matching fruits or standing trees in selected zones"
                 task.wait(1.0)
             end
         else
-            State.StatusText = "Idle"
+            State.StatusText = State.Enabled and "Idle" or "Stopped"
             task.wait(0.25)
         end
     end
@@ -468,7 +601,7 @@ end)
 -- UI Elements
 local StatusParagraph = FarmTab:CreateParagraph({
     Title = "Farm Status (0.01s Chop | Max 1 Fruit)",
-    Content = "Status: Idle | Session Fruits: 0"
+    Content = "Status: Idle | Fruits: 0 | Choc Trees: 0"
 })
 
 task.spawn(function()
@@ -477,16 +610,18 @@ task.spawn(function()
             local equippedStr = isAxeEquipped() and "Equipped" or "Not Equipped"
             StatusParagraph:Set({
                 Title = "Farm Status (0.01s Chop | Max 1 Fruit)",
-                Content = string.format("Status: %s | Axe: %s | Session Fruits: %d",
-                    State.StatusText, equippedStr, State.FruitsCollectedSession)
+                Content = string.format("Status: %s | Axe: %s | Fruits: %d | Choc Trees: %d",
+                    State.StatusText, equippedStr, State.FruitsCollectedSession, State.ChocolateTreesChopped)
             })
         end)
     end
 end)
 
-FarmTab:CreateToggle({
+isHydratingUI = true
+
+local AutoFarmToggle = FarmTab:CreateToggle({
     Name = "Auto Chop & Collect Fruits",
-    CurrentValue = false,
+    CurrentValue = State.Enabled,
     Flag = "AutoChopToggle",
     Callback = function(Value)
         State.Enabled = Value
@@ -495,48 +630,63 @@ FarmTab:CreateToggle({
         else
             State.StatusText = "Stopped"
         end
+        saveStateToDisk()
     end,
 })
 
-FarmTab:CreateDropdown({
-    Name = "Target Zone (17 Zones)",
-    Options = ZONES,
-    CurrentOption = {"All Zones"},
-    MultipleOptions = false,
-    Flag = "TargetZoneDropdown",
-    Callback = function(Option)
-        State.SelectedZone = type(Option) == "table" and Option[1] or Option
+local ChocolateToggle = FarmTab:CreateToggle({
+    Name = "Auto Chop Chocolate Trees (Event Currency)",
+    CurrentValue = State.AutoChopChocolate,
+    Flag = "AutoChopChocolateToggle",
+    Callback = function(Value)
+        State.AutoChopChocolate = Value
+        saveStateToDisk()
     end,
 })
 
-FarmTab:CreateDropdown({
-    Name = "Mutation Filter Mode",
+local ZoneDropdown = FarmTab:CreateDropdown({
+    Name = "Target Zones (Multi-Select)",
+    Options = ZONE_OPTIONS,
+    CurrentOption = State.SelectedZones,
+    MultipleOptions = true,
+    Flag = "TargetZonesDropdown",
+    Callback = function(Options)
+        State.SelectedZones = type(Options) == "table" and Options or {"All Zones"}
+        saveStateToDisk()
+    end,
+})
+
+local MutModeDropdown = FarmTab:CreateDropdown({
+    Name = "Fruit / Tree Mutation Filter Mode",
     Options = {"Any Tree", "Mutated Only", "Selected Mutations"},
-    CurrentOption = {"Any Tree"},
+    CurrentOption = {State.MutationMode},
     MultipleOptions = false,
     Flag = "MutationModeDropdown",
     Callback = function(Option)
         State.MutationMode = type(Option) == "table" and Option[1] or Option
+        saveStateToDisk()
     end,
 })
 
-FarmTab:CreateDropdown({
-    Name = "Target Mutations (14 + Giant)",
+local TargetMutsDropdown = FarmTab:CreateDropdown({
+    Name = "Whitelisted Mutations (14 + Giant)",
     Options = MUTATIONS,
-    CurrentOption = {},
+    CurrentOption = State.SelectedMutations,
     MultipleOptions = true,
     Flag = "TargetMutationsDropdown",
     Callback = function(Options)
         State.SelectedMutations = type(Options) == "table" and Options or {}
+        saveStateToDisk()
     end,
 })
 
-FarmTab:CreateToggle({
+local ReturnSafeToggle = FarmTab:CreateToggle({
     Name = "Return to Safe Zone After 1 Fruit",
-    CurrentValue = true,
+    CurrentValue = State.ReturnToSafeAfterFruit,
     Flag = "ReturnAfterFruitToggle",
     Callback = function(Value)
         State.ReturnToSafeAfterFruit = Value
+        saveStateToDisk()
     end,
 })
 
@@ -546,9 +696,10 @@ FarmTab:CreateButton({
         local root = getRootPart()
         if root then
             State.SafeCFrame = root.CFrame
+            saveStateToDisk()
             Rayfield:Notify({
                 Title = "Safe Zone Saved",
-                Content = "Custom safe position updated.",
+                Content = "Custom safe position saved to disk.",
                 Duration = 3
             })
         end
@@ -562,8 +713,15 @@ FarmTab:CreateButton({
     end,
 })
 
+isHydratingUI = false
+saveStateToDisk()
+
+if State.Enabled then
+    ensureAxeEquipped()
+end
+
 Rayfield:Notify({
-    Title = "Draft 2 Loaded",
-    Content = "Fruit-first priority, smart Axe equip & 0.01s chop active.",
+    Title = "Draft 3 Loaded",
+    Content = State.Enabled and "Restored previous active state & selections." or "Restored saved selections.",
     Duration = 4
 })

@@ -1,5 +1,5 @@
--- Draft 6: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
--- Updates: Reliable Far-Zone/Safe-Zone Teleports, Safe Return When Holding Fruit, Unequip Held Fruit Before Axe Equip
+-- Draft 7: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
+-- Updates: Safe Zone Teleport to CFrame(currentX, currentY, 200) + Z=200 Safe Detection
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -18,16 +18,16 @@ local Camera = Workspace.CurrentCamera
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
 
 local CONFIG_FOLDER = "MozartCrescendo_ChopGrow"
-local STATE_FILE = CONFIG_FOLDER .. "/Draft6_State.json"
+local STATE_FILE = CONFIG_FOLDER .. "/Draft7_State.json"
 
 local Window = Rayfield:CreateWindow({
-	Name = "Chop & Grow | Auto Farm (Draft 6)",
+	Name = "Chop & Grow | Auto Farm (Draft 7)",
 	LoadingTitle = "Chop a Tree and Grow an Egg",
-	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v0.6",
+	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v0.7",
 	ConfigurationSaving = {
 		Enabled = true,
 		FolderName = CONFIG_FOLDER,
-		FileName = "Draft6_Config"
+		FileName = "Draft7_Config"
 	},
 	KeySystem = false
 })
@@ -81,6 +81,7 @@ local NON_FRUIT_TOOLS = {
 }
 
 local FIXED_HIT_DELAY = 0.01
+local SAFE_ZONE_Z = 200
 
 local OriginalWorldValues = {
 	WalkSpeed = 16,
@@ -353,7 +354,6 @@ local function ensureAxeEquipped()
 		return true
 	end
 
-	-- Always unequip/unhold any stolen fruit first before equipping the Axe
 	if isHoldingFruit() then
 		unequipHeldFruit()
 	end
@@ -372,15 +372,16 @@ local function ensureAxeEquipped()
 	return isAxeEquipped()
 end
 
--- Movement, Last Position & Safe Zone Helpers (Stabilized for Far Zones & Held Fruits)
-local function reliableTeleport(cf)
+-- Movement, Last Position & (X, Y, 200) Safe Zone Helpers
+local function reliableTeleport(cf, yOffset)
 	local root = getRootPart()
 	local hum = getHumanoid()
 	if not root or not cf then return false end
 
-	local destination = cf + Vector3.new(0, 3.5, 0)
+	local offsetY = (type(yOffset) == "number") and yOffset or 3.5
+	local destination = cf + Vector3.new(0, offsetY, 0)
 
-	for attempt = 1, 3 do
+	for _ = 1, 3 do
 		pcall(function()
 			if hum and hum.SeatPart then
 				hum.Sit = false
@@ -408,29 +409,37 @@ local function reliableTeleport(cf)
 	return false
 end
 
-local function getDefaultSafeCFrame()
+-- Safe Zone is CFrame(currentX, currentY, 200) preserving current X, Y and yaw rotation
+local function getSafeZoneCFrame()
+	local root = getRootPart()
+	if root then
+		local pos = root.Position
+		local _, yaw, _ = root.CFrame:ToOrientation()
+		return CFrame.new(pos.X, pos.Y, SAFE_ZONE_Z) * CFrame.Angles(0, yaw, 0)
+	end
 	if State.SafeCFrame then
 		return State.SafeCFrame
 	end
-	local plots = Workspace:FindFirstChild("Plots")
-	if plots then
-		for i = 1, 8 do
-			local plot = plots:FindFirstChild("Plot" .. i)
-			local sp = plot and plot:FindFirstChild("Spawn")
-			if sp and sp:IsA("BasePart") then
-				return sp.CFrame
-			end
-		end
+	return nil
+end
+
+local function isInSafeZone(root)
+	root = root or getRootPart()
+	if not root then return false end
+	if math.abs(root.Position.Z - SAFE_ZONE_Z) <= 15 then
+		return true
 	end
-	local root = getRootPart()
-	return root and root.CFrame or nil
+	if State.SafeCFrame and (root.Position - State.SafeCFrame.Position).Magnitude < 14 then
+		return true
+	end
+	return false
 end
 
 local function returnToSafeZone(unequipAfterArrival)
-	local safeCF = getDefaultSafeCFrame()
+	local safeCF = getSafeZoneCFrame()
 	if safeCF then
-		State.StatusText = "Returning to Safe Zone..."
-		reliableTeleport(safeCF)
+		State.StatusText = string.format("Returning to Safe Zone (Z=%d)...", SAFE_ZONE_Z)
+		reliableTeleport(safeCF, 0)
 		task.wait(0.2)
 		if unequipAfterArrival then
 			unequipHeldFruit()
@@ -443,8 +452,7 @@ local function captureLastPositionIfNeeded()
 	local root = getRootPart()
 	if not root then return end
 
-	local safeCF = getDefaultSafeCFrame()
-	if safeCF and (root.Position - safeCF.Position).Magnitude < 14 then
+	if isInSafeZone(root) then
 		return
 	end
 	State.LastPositionCFrame = root.CFrame
@@ -455,7 +463,7 @@ local function returnToLastPosition()
 		return false
 	end
 	State.StatusText = "Returning to Last Position..."
-	reliableTeleport(State.LastPositionCFrame)
+	reliableTeleport(State.LastPositionCFrame, 3.5)
 	task.wait(0.2)
 	return true
 end
@@ -728,7 +736,6 @@ local function findPriorityFruit()
 	return bestFruit, bestPrompt
 end
 
--- If already holding a fruit and ReturnToSafeAfterFruit is enabled, return to Safe Zone and unhold it
 local function handleHeldFruitReturnIfNeeded()
 	if State.ReturnToSafeAfterFruit and isHoldingFruit() then
 		captureLastPositionIfNeeded()
@@ -755,11 +762,11 @@ local function collectOneFruit()
 	captureLastPositionIfNeeded()
 
 	State.StatusText = "Picking up fruit: " .. fruitItem.Name
-	reliableTeleport(fCF)
+	reliableTeleport(fCF, 3.5)
 
 	local deadline = os.clock() + 3.0
 	while fruitItem.Parent and (not gf or fruitItem.Parent == gf) and not isHoldingFruit() and os.clock() < deadline and State.Enabled do
-		reliableTeleport(fCF)
+		reliableTeleport(fCF, 3.5)
 		if not prompt or not prompt.Parent then
 			prompt = findFruitPrompt(fruitItem)
 		end
@@ -800,7 +807,7 @@ local function chopSingleTree(treeModel, mutName, zoneNum)
 	local tCF = getTreePivotCFrame(treeModel)
 	if tCF then
 		State.StatusText = string.format("Teleporting to Z%d %s...", zoneNum or 0, treeModel.Name)
-		reliableTeleport(tCF * CFrame.new(0, 0, 5))
+		reliableTeleport(tCF * CFrame.new(0, 0, 5), 3.5)
 	end
 
 	local startTime = os.clock()
@@ -813,7 +820,7 @@ local function chopSingleTree(treeModel, mutName, zoneNum)
 		if currentCF then
 			local root = getRootPart()
 			if root and (root.Position - currentCF.Position).Magnitude > 14 then
-				reliableTeleport(currentCF * CFrame.new(0, 0, 5))
+				reliableTeleport(currentCF * CFrame.new(0, 0, 5), 3.5)
 			end
 		end
 
@@ -1090,7 +1097,7 @@ registerControl(Defaults.ReturnToLastPosition, ReturnLastPosToggle, function(sel
 end)
 
 local ReturnSafeToggle = FarmTab:CreateToggle({
-	Name = "Return to Safe Zone After 1 Fruit",
+	Name = "Return to Safe Zone (Z=200) After 1 Fruit",
 	CurrentValue = State.ReturnToSafeAfterFruit,
 	Flag = "ReturnAfterFruitToggle",
 	Callback = function(Value)
@@ -1103,23 +1110,7 @@ registerControl(Defaults.ReturnToSafeAfterFruit, ReturnSafeToggle, function(self
 end)
 
 FarmTab:CreateButton({
-	Name = "Set Current Position as Safe Zone",
-	Callback = function()
-		local root = getRootPart()
-		if root then
-			State.SafeCFrame = root.CFrame
-			saveStateToDisk()
-			Rayfield:Notify({
-				Title = "Safe Zone Saved",
-				Content = "Custom safe position saved to disk.",
-				Duration = 3
-			})
-		end
-	end,
-})
-
-FarmTab:CreateButton({
-	Name = "Teleport to Safe Zone Now",
+	Name = "Teleport to Safe Zone (X, Y, 200) Now",
 	Callback = function()
 		returnToSafeZone(true)
 	end,
@@ -1546,7 +1537,7 @@ if State.PlayerESPEnabled then
 end
 
 Rayfield:Notify({
-	Title = "Draft 6 Loaded",
-	Content = "Stabilized teleports, held-fruit safe return & axe equip fix active.",
+	Title = "Draft 7 Loaded",
+	Content = "Safe Zone (X, Y, 200) teleport & all modules ready.",
 	Duration = 4
 })

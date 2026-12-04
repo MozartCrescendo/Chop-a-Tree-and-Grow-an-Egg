@@ -1,5 +1,5 @@
--- v2.3: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
--- Updates: Fixed character teleportation (PivotTo + CFrame + velocity/seat/anchor handling) across trees, fruits, safe zone (Z=200), last position & training
+-- v2.4: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
+-- Updates: Streamlined PivotTo+CFrame teleportation, strict per-config fruit/tree/zone/mutation filtering, exact 9-step priority flow & live detection readout
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -58,9 +58,9 @@ local LEGACY_STATE_FILES = {
 }
 
 local Window = Rayfield:CreateWindow({
-	Name = "Chop & Grow | Auto Farm v2.3",
+	Name = "Chop & Grow | Auto Farm v2.4",
 	LoadingTitle = "Chop a Tree and Grow an Egg",
-	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v2.3",
+	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v2.4",
 	ConfigurationSaving = {
 		Enabled = true,
 		FolderName = CONFIG_FOLDER,
@@ -484,7 +484,7 @@ local function unequipHeldFruit()
 		end
 	end)
 
-	local deadline = os.clock() + 0.75
+	local deadline = os.clock() + 0.6
 	while getHeldFruitTool() ~= nil and os.clock() < deadline do
 		char = getCharacter()
 		hum = getHumanoid()
@@ -509,11 +509,7 @@ end
 
 local function strictlyUnholdFruitBeforeAxe()
 	if isHoldingFruit() then
-		local cleared = unequipHeldFruit()
-		if not cleared then
-			task.wait(0.08)
-			unequipHeldFruit()
-		end
+		unequipHeldFruit()
 	end
 	return not isHoldingFruit()
 end
@@ -557,7 +553,7 @@ local function ensureAxeEquipped()
 		pcall(function()
 			humanoid:EquipTool(axeTool)
 		end)
-		task.wait(0.04)
+		task.wait(0.03)
 		if isHoldingFruit() then
 			unequipHeldFruit()
 		end
@@ -566,91 +562,58 @@ local function ensureAxeEquipped()
 	return isAxeEquipped() and not isHoldingFruit()
 end
 
--- Movement, Last Position, Safe Zone & Training Area Helpers
-local function applyCFrameToCharacter(char, root, cf)
-	if char and char:IsA("Model") then
-		pcall(function()
-			char:PivotTo(cf)
-		end)
-	end
-	if root and root:IsA("BasePart") then
-		pcall(function()
-			root.CFrame = cf
-			root.AssemblyLinearVelocity = Vector3.zero
-			root.AssemblyAngularVelocity = Vector3.zero
-		end)
-	end
-end
-
+-- Streamlined Teleportation (Confirmed Working via PivotTo + RootPart CFrame)
 local function reliableTeleport(cf, yOffset)
 	local char = getCharacter()
 	local root = getRootPart()
 	local hum = getHumanoid()
 	if not char or not root or not cf then return false end
 
-	local offsetY = (type(yOffset) == "number") and yOffset or 4.0
-	local destination = CFrame.new(cf.Position + Vector3.new(0, offsetY, 0)) * CFrame.Angles(0, select(2, cf:ToOrientation()), 0)
+	local offsetY = (type(yOffset) == "number") and yOffset or 3.5
+	local _, yaw, _ = cf:ToOrientation()
+	local destination = CFrame.new(cf.Position + Vector3.new(0, offsetY, 0)) * CFrame.Angles(0, yaw, 0)
 
 	requestStreamPosition(destination.Position)
 
-	local wasAnchored = root.Anchored
 	pcall(function()
 		if hum and hum.SeatPart then
 			hum.Sit = false
 		end
 		if hum then
 			hum.PlatformStand = false
-			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
 		end
-		root.Anchored = true
-	end)
-
-	applyCFrameToCharacter(char, root, destination)
-	task.wait(0.05)
-
-	pcall(function()
-		root.Anchored = wasAnchored
+		char:PivotTo(destination)
+		root.CFrame = destination
 		root.AssemblyLinearVelocity = Vector3.zero
 		root.AssemblyAngularVelocity = Vector3.zero
 	end)
 
-	for attempt = 1, 4 do
-		char = getCharacter()
-		root = getRootPart()
-		if not char or not root then break end
+	task.wait(0.04)
 
-		if (root.Position - destination.Position).Magnitude <= 16 then
-			pcall(function()
-				root.Anchored = false
-				root.AssemblyLinearVelocity = Vector3.zero
-				root.AssemblyAngularVelocity = Vector3.zero
-			end)
-			requestStreamPosition(root.Position)
-			return true
-		end
-
+	root = getRootPart()
+	if root and (root.Position - destination.Position).Magnitude <= 18 then
 		pcall(function()
-			if hum and hum.SeatPart then
-				hum.Sit = false
-			end
-			root.Anchored = true
-		end)
-		applyCFrameToCharacter(char, root, destination)
-		task.wait(0.05 * attempt)
-		pcall(function()
-			root.Anchored = false
 			root.AssemblyLinearVelocity = Vector3.zero
 			root.AssemblyAngularVelocity = Vector3.zero
 		end)
-	end
-
-	root = getRootPart()
-	if root and (root.Position - destination.Position).Magnitude <= 20 then
-		requestStreamPosition(root.Position)
 		return true
 	end
 
-	return false
+	-- One quick retry if far/streaming just loaded
+	char = getCharacter()
+	root = getRootPart()
+	if char and root then
+		pcall(function()
+			char:PivotTo(destination)
+			root.CFrame = destination
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end)
+		task.wait(0.04)
+	end
+
+	root = getRootPart()
+	return root ~= nil and (root.Position - destination.Position).Magnitude <= 22
 end
 
 local function getSafeZoneCFrame()
@@ -658,30 +621,26 @@ local function getSafeZoneCFrame()
 	if root then
 		local pos = root.Position
 		local _, yaw, _ = root.CFrame:ToOrientation()
-		local safeY = math.max(pos.Y, 4)
-		return CFrame.new(pos.X, safeY, SAFE_ZONE_Z) * CFrame.Angles(0, yaw, 0)
+		return CFrame.new(pos.X, math.max(pos.Y, 3.5), SAFE_ZONE_Z) * CFrame.Angles(0, yaw, 0)
 	end
 	if State.SafeCFrame then
 		return State.SafeCFrame
 	end
-	return CFrame.new(0, 5, SAFE_ZONE_Z)
+	return CFrame.new(0, 4, SAFE_ZONE_Z)
 end
 
 local function isInSafeZone(root)
 	root = root or getRootPart()
 	if not root then return false end
-	if math.abs(root.Position.Z - SAFE_ZONE_Z) <= 15 then
-		return true
-	end
-	return false
+	return math.abs(root.Position.Z - SAFE_ZONE_Z) <= 15
 end
 
 local function returnToSafeZone(unequipAfterArrival)
 	local safeCF = getSafeZoneCFrame()
 	if safeCF then
 		State.StatusText = string.format("Returning to Safe Zone (Z=%d)...", SAFE_ZONE_Z)
-		reliableTeleport(safeCF, 4.0)
-		task.wait(0.15)
+		reliableTeleport(safeCF, 3.5)
+		task.wait(0.1)
 		if unequipAfterArrival then
 			unequipHeldFruit()
 		end
@@ -692,10 +651,7 @@ local function captureLastPositionIfNeeded()
 	if not State.ReturnToLastPosition then return end
 	local root = getRootPart()
 	if not root then return end
-
-	if isInSafeZone(root) then
-		return
-	end
+	if isInSafeZone(root) then return end
 	State.LastPositionCFrame = root.CFrame
 end
 
@@ -704,8 +660,8 @@ local function returnToLastPosition()
 		return false
 	end
 	State.StatusText = "Returning to Last Position..."
-	reliableTeleport(State.LastPositionCFrame, 4.0)
-	task.wait(0.15)
+	reliableTeleport(State.LastPositionCFrame, 3.5)
+	task.wait(0.1)
 	return true
 end
 
@@ -764,7 +720,7 @@ local function performAutoTrainStep()
 	local root = getRootPart()
 	if trainCF and root and (root.Position - trainCF.Position).Magnitude > 14 then
 		State.StatusText = "Teleporting to Training Area (Idle 3s)..."
-		reliableTeleport(trainCF, 4.0)
+		reliableTeleport(trainCF, 3.5)
 	else
 		State.StatusText = "Auto Training (Idle 3s)..."
 	end
@@ -777,7 +733,7 @@ local function performAutoTrainStep()
 	end
 end
 
--- Zone & Mutation Helpers
+-- Zone & Mutation Filtering Helpers
 local function isZoneWhitelisted(cfg, zoneNum)
 	local selList = cfg and cfg.SelectedZones
 	if type(selList) ~= "table" or #selList == 0 then
@@ -869,7 +825,7 @@ local function extractMutationFromInstance(inst)
 	return "Normal"
 end
 
-local function isMutationWhitelistedForTree(cfg, mutName, inst)
+local function isMutationAllowedByConfig(cfg, mutName, inst, allowEmptySelection)
 	local mode = cfg and cfg.MutationMode or "Any Tree"
 	local selectedMuts = (cfg and type(cfg.SelectedMutations) == "table") and cfg.SelectedMutations or {}
 
@@ -879,7 +835,7 @@ local function isMutationWhitelistedForTree(cfg, mutName, inst)
 		return (mutName ~= "Normal") and passesGiantThreshold(cfg, inst, mutName)
 	elseif mode == "Selected Mutations" then
 		if #selectedMuts == 0 then
-			return passesGiantThreshold(cfg, inst, mutName)
+			return allowEmptySelection and passesGiantThreshold(cfg, inst, mutName) or false
 		end
 		for _, wanted in ipairs(selectedMuts) do
 			if mutName == wanted then
@@ -888,32 +844,8 @@ local function isMutationWhitelistedForTree(cfg, mutName, inst)
 		end
 		return false
 	end
-	return passesGiantThreshold(cfg, inst, mutName)
-end
 
-local function isChocolateWhitelistedForFruit(cfg)
-	if not cfg then return false end
-	local mode = cfg.MutationMode or "Any Tree"
-	local selectedMuts = (type(cfg.SelectedMutations) == "table") and cfg.SelectedMutations or {}
-
-	if mode == "Any Tree" or mode == "Mutated Only" then
-		return true
-	elseif mode == "Selected Mutations" then
-		if #selectedMuts == 0 then
-			return true
-		end
-		for _, wanted in ipairs(selectedMuts) do
-			if wanted == "Chocolate" then
-				return true
-			end
-		end
-		return false
-	end
 	return false
-end
-
-local function canChopTreeForConfig(cfg, treeModel, mutName)
-	return isMutationWhitelistedForTree(cfg, mutName, treeModel)
 end
 
 local function isTreeChopable(treeModel)
@@ -955,7 +887,7 @@ local function scanZoneForTree(zNum, root, predicateFn)
 		local fallbackPos = getZoneFallbackPosition(zNum)
 		if fallbackPos then
 			requestStreamPosition(fallbackPos)
-			task.wait(0.05)
+			task.wait(0.04)
 			zoneFolder = getTreeZonesFolder()
 			zoneFolder = zoneFolder and zoneFolder:FindFirstChild("Zone" .. tostring(zNum)) or nil
 			treesFolder = zoneFolder and zoneFolder:FindFirstChild("Trees") or nil
@@ -969,14 +901,18 @@ local function scanZoneForTree(zNum, root, predicateFn)
 	local bestTree, bestDist, bestMut = nil, math.huge, "Normal"
 	for _, treeModel in ipairs(treesFolder:GetChildren()) do
 		if (treeModel:IsA("Model") or treeModel:IsA("BasePart")) and isTreeChopable(treeModel) then
-			local mutName = extractMutationFromInstance(treeModel)
-			if predicateFn(treeModel, mutName, zNum) then
-				local tCF = getTreePivotCFrame(treeModel)
-				local dist = (root and tCF) and (root.Position - tCF.Position).Magnitude or (zNum * 50)
-				if dist < bestDist then
-					bestDist = dist
-					bestTree = treeModel
-					bestMut = mutName
+			local attrZone = treeModel:GetAttribute("Zone")
+			local effectiveZone = (type(attrZone) == "number") and attrZone or zNum
+			if effectiveZone == zNum then
+				local mutName = extractMutationFromInstance(treeModel)
+				if predicateFn(treeModel, mutName, zNum) then
+					local tCF = getTreePivotCFrame(treeModel)
+					local dist = (root and tCF) and (root.Position - tCF.Position).Magnitude or (zNum * 50)
+					if dist < bestDist then
+						bestDist = dist
+						bestTree = treeModel
+						bestMut = mutName
+					end
 				end
 			end
 		end
@@ -995,7 +931,7 @@ local function findNextTreeForConfig(cfg)
 	for zNum = 1, 17 do
 		if isZoneWhitelisted(cfg, zNum) then
 			local treeModel, dist, mutName = scanZoneForTree(zNum, root, function(tModel, mName)
-				return canChopTreeForConfig(cfg, tModel, mName)
+				return isMutationAllowedByConfig(cfg, mName, tModel, true)
 			end)
 			if treeModel then
 				local score = (dist < math.huge) and dist or (zNum * 100)
@@ -1036,7 +972,7 @@ local function findNextChocolateTree()
 	return bestTree, "Chocolate", bestZone
 end
 
--- Fruit Pickup Helpers
+-- Fruit Pickup & Strict Whitelist Helpers
 local function findFruitPrompt(fruitInst)
 	for _, desc in ipairs(fruitInst:GetDescendants()) do
 		if desc:IsA("ProximityPrompt") then
@@ -1093,18 +1029,14 @@ local function isGiantFruitItem(fruitItem)
 	return false
 end
 
-local function isFruitAllowedForPickup(cfg, fruitItem)
-	if isGiantFruitItem(fruitItem) then
+local function isFruitAllowedForConfig(cfg, fruitItem)
+	if not fruitItem or isGiantFruitItem(fruitItem) then
 		return false
 	end
 
 	local fruitMut = extractMutationFromInstance(fruitItem)
 	if fruitMut == "Giant" then
 		return false
-	end
-
-	if fruitMut == "Chocolate" then
-		return State.AutoChopChocolate or isChocolateWhitelistedForFruit(cfg)
 	end
 
 	local mode = cfg and cfg.MutationMode or "Any Tree"
@@ -1116,7 +1048,7 @@ local function isFruitAllowedForPickup(cfg, fruitItem)
 		return fruitMut ~= "Normal"
 	elseif mode == "Selected Mutations" then
 		if #selectedMuts == 0 then
-			return true
+			return false
 		end
 		for _, wanted in ipairs(selectedMuts) do
 			if fruitMut == wanted then
@@ -1126,7 +1058,17 @@ local function isFruitAllowedForPickup(cfg, fruitItem)
 		return false
 	end
 
-	return true
+	return false
+end
+
+local function isFruitAllowedInAnyActiveConfig(fruitItem)
+	if State.Config1Enabled and isFruitAllowedForConfig(State.Config1, fruitItem) then
+		return true
+	end
+	if State.Config2Enabled and isFruitAllowedForConfig(State.Config2, fruitItem) then
+		return true
+	end
+	return false
 end
 
 local function findPriorityFruitForConfig(cfg)
@@ -1137,7 +1079,7 @@ local function findPriorityFruitForConfig(cfg)
 	local bestFruit, bestDist, bestPrompt = nil, math.huge, nil
 
 	for _, fruitItem in ipairs(gf:GetChildren()) do
-		if fruitItem and fruitItem.Parent and isFruitAllowedForPickup(cfg, fruitItem) then
+		if fruitItem and fruitItem.Parent and isFruitAllowedForConfig(cfg, fruitItem) then
 			local prompt = findFruitPrompt(fruitItem)
 			local fCF = getFruitPosition(fruitItem, prompt)
 			if fCF then
@@ -1154,17 +1096,25 @@ local function findPriorityFruitForConfig(cfg)
 	return bestFruit, bestPrompt
 end
 
-local function handleHeldFruitReturnIfNeeded()
-	if State.ReturnToSafeAfterFruit and isHoldingFruit() then
-		captureLastPositionIfNeeded()
-		returnToSafeZone(true)
-		return true
+local function enforceHeldFruitWhitelist()
+	local held = getHeldFruitTool()
+	if not held then return false end
+
+	if isFruitAllowedInAnyActiveConfig(held) then
+		if State.ReturnToSafeAfterFruit then
+			captureLastPositionIfNeeded()
+			returnToSafeZone(true)
+			return true
+		end
+	else
+		-- Not whitelisted: unequip immediately so unwanted fruit isn't held/banked during chop
+		unequipHeldFruit()
 	end
 	return false
 end
 
 local function collectOneFruitForConfig(cfg, configName)
-	if handleHeldFruitReturnIfNeeded() then
+	if enforceHeldFruitWhitelist() then
 		return true
 	end
 
@@ -1179,20 +1129,21 @@ local function collectOneFruitForConfig(cfg, configName)
 
 	captureLastPositionIfNeeded()
 
-	State.DetectedText = string.format("[%s] Fruit: %s", configName, fruitItem.Name)
+	local mutName = extractMutationFromInstance(fruitItem)
+	State.DetectedText = string.format("[%s] Fruit: %s [%s]", configName, fruitItem.Name, mutName)
 	State.StatusText = string.format("[%s] Picking up fruit: %s", configName, fruitItem.Name)
-	reliableTeleport(fCF, 4.0)
+	reliableTeleport(fCF, 3.5)
 
-	local deadline = os.clock() + 3.0
+	local deadline = os.clock() + 1.5
 	while fruitItem.Parent and (not gf or fruitItem.Parent == gf) and not isHoldingFruit() and os.clock() < deadline and isAnyFarmEnabled() do
-		reliableTeleport(fCF, 4.0)
+		reliableTeleport(fCF, 3.5)
 		if not prompt or not prompt.Parent then
 			prompt = findFruitPrompt(fruitItem)
 		end
 		if prompt then
 			triggerPromptSafe(prompt)
 		end
-		task.wait(0.08)
+		task.wait(0.06)
 	end
 
 	local removedFromGround = (fruitItem.Parent == nil) or (gf and fruitItem.Parent ~= gf)
@@ -1216,7 +1167,7 @@ local function chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zone
 	local hitRemote = getTreeHitRemote()
 	if not chopRemote then
 		State.StatusText = "TreeChop remote missing"
-		task.wait(1)
+		task.wait(0.5)
 		return false
 	end
 
@@ -1234,20 +1185,21 @@ local function chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zone
 
 	if tCF then
 		State.StatusText = string.format("[%s] Teleporting to Z%d %s...", configName, zoneNum or 0, treeModel.Name)
-		reliableTeleport(tCF * CFrame.new(0, 0, 5), 4.0)
+		reliableTeleport(tCF * CFrame.new(0, 0, 4.5), 3.5)
 	end
 
 	local startTime = os.clock()
 	local maxChopDuration = 15
 
 	while isAnyFarmEnabled() and isTreeChopable(treeModel) and (os.clock() - startTime) < maxChopDuration do
+		strictlyUnholdFruitBeforeAxe()
 		ensureAxeEquipped()
 
 		local currentCF = getTreePivotCFrame(treeModel)
 		if currentCF then
 			local root = getRootPart()
 			if root and (root.Position - currentCF.Position).Magnitude > 16 then
-				reliableTeleport(currentCF * CFrame.new(0, 0, 5), 4.0)
+				reliableTeleport(currentCF * CFrame.new(0, 0, 4.5), 3.5)
 			else
 				requestStreamPosition(currentCF.Position)
 			end
@@ -1269,7 +1221,7 @@ local function chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zone
 		State.ChocolateTreesChopped += 1
 	end
 
-	task.wait(0.25)
+	task.wait(0.15)
 	return true
 end
 
@@ -1406,7 +1358,7 @@ local StatusParagraph = FarmTab:CreateParagraph({
 })
 
 task.spawn(function()
-	while task.wait(0.25) do
+	while task.wait(0.2) do
 		pcall(function()
 			local equippedStr = isAxeEquipped() and "Equipped" or (isHoldingFruit() and "Holding Fruit" or "Not Equipped")
 			StatusParagraph:Set({
@@ -1427,7 +1379,7 @@ local Config1FarmToggle = FarmTab:CreateToggle({
 	Callback = function(Value)
 		State.Config1Enabled = Value
 		if Value then
-			if not handleHeldFruitReturnIfNeeded() then
+			if not enforceHeldFruitWhitelist() then
 				captureLastPositionIfNeeded()
 				ensureAxeEquipped()
 			end
@@ -1448,7 +1400,7 @@ local Config2FarmToggle = FarmTab:CreateToggle({
 	Callback = function(Value)
 		State.Config2Enabled = Value
 		if Value then
-			if not handleHeldFruitReturnIfNeeded() then
+			if not enforceHeldFruitWhitelist() then
 				captureLastPositionIfNeeded()
 				ensureAxeEquipped()
 			end
@@ -1941,14 +1893,15 @@ local function runConfigCycle(cfg, configName)
 	local didWork = false
 
 	while isAnyFarmEnabled() do
-		if handleHeldFruitReturnIfNeeded() then
+		if enforceHeldFruitWhitelist() then
 			didWork = true
 			continue
 		end
 
 		local fruitItem = findPriorityFruitForConfig(cfg)
 		if fruitItem then
-			State.DetectedText = string.format("[%s] Fruit: %s", configName, fruitItem.Name)
+			local fMut = extractMutationFromInstance(fruitItem)
+			State.DetectedText = string.format("[%s] Fruit: %s [%s]", configName, fruitItem.Name, fMut)
 			local picked = collectOneFruitForConfig(cfg, configName)
 			if picked then
 				didWork = true
@@ -1984,13 +1937,14 @@ task.spawn(function()
 
 	while true do
 		if isAnyFarmEnabled() then
-			if handleHeldFruitReturnIfNeeded() then
+			if enforceHeldFruitWhitelist() then
 				idleSinceClock = nil
 				continue
 			end
 
 			local cycleWorked = false
 
+			-- Steps 1-3: Config 1 fruits & trees repeatedly until none detected
 			if State.Config1Enabled then
 				State.ActiveConfigLabel = "Config 1"
 				if runConfigCycle(State.Config1, "Config 1") then
@@ -1998,6 +1952,7 @@ task.spawn(function()
 				end
 			end
 
+			-- Steps 4-6: Config 2 fruits & trees repeatedly until none detected
 			if not cycleWorked and State.Config2Enabled then
 				State.ActiveConfigLabel = "Config 2"
 				if runConfigCycle(State.Config2, "Config 2") then
@@ -2005,6 +1960,7 @@ task.spawn(function()
 				end
 			end
 
+			-- Step 7: Auto Chop Chocolate Trees (Christmas Event)
 			if not cycleWorked and State.AutoChopChocolate then
 				State.ActiveConfigLabel = "Chocolate"
 				local chocTree, chocMut, chocZone = findNextChocolateTree()
@@ -2020,6 +1976,7 @@ task.spawn(function()
 				end
 			end
 
+			-- Steps 8-9: If none detected, wait 3s idle then Auto Train, while keeping detection loop running
 			if cycleWorked then
 				idleSinceClock = nil
 			else
@@ -2051,7 +2008,7 @@ task.spawn(function()
 end)
 
 if isAnyFarmEnabled() then
-	if not handleHeldFruitReturnIfNeeded() then
+	if not enforceHeldFruitWhitelist() then
 		captureLastPositionIfNeeded()
 		strictlyUnholdFruitBeforeAxe()
 		ensureAxeEquipped()
@@ -2065,7 +2022,7 @@ if State.PlayerESPEnabled then
 end
 
 Rayfield:Notify({
-	Title = "Chop & Grow | Auto Farm v2.3",
-	Content = "Enhanced character & safe-zone teleportation active.",
+	Title = "Chop & Grow | Auto Farm v2.4",
+	Content = "Streamlined teleportation, strict config filters & 9-step priority loop active.",
 	Duration = 4
 })

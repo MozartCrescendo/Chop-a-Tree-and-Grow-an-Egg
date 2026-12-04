@@ -1,5 +1,5 @@
--- v2.5: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
--- Updates: Strictness 9999999999999999999999 automation flow, 0.1s live Farm Status, zero idle while detected, guaranteed fruit -> chop -> 3s idle -> train loop
+-- v2.6: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
+-- Updates: Strict per-config whitelist enforcement, no unwanted Chocolate fruit banking, 25s chop budget for high-HP Zone 15+ trees, full multi-tree cycle completion, 0.1s live Farm Status & continuous loop until toggled off
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -58,9 +58,9 @@ local LEGACY_STATE_FILES = {
 }
 
 local Window = Rayfield:CreateWindow({
-	Name = "Chop & Grow | Auto Farm v2.5",
+	Name = "Chop & Grow | Auto Farm v2.6",
 	LoadingTitle = "Chop a Tree and Grow an Egg",
-	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v2.5",
+	LoadingSubtitle = "Strict Whitelist Auto Chop, Fruit & Train v2.6",
 	ConfigurationSaving = {
 		Enabled = true,
 		FolderName = CONFIG_FOLDER,
@@ -122,6 +122,7 @@ local NON_FRUIT_TOOLS = {
 local FIXED_HIT_DELAY = 0.01
 local SAFE_ZONE_Z = 200
 local IDLE_TRAIN_DELAY = 3.0
+local MAX_TREE_CHOP_SECONDS = 25.0
 
 local OriginalWorldValues = {
 	WalkSpeed = 16,
@@ -466,37 +467,34 @@ local function isHoldingFruit()
 	return getHeldFruitTool() ~= nil
 end
 
-local function unequipHeldFruit()
+local function unequipOrDropTool(tool)
+	if not tool or not tool:IsA("Tool") then return end
 	local char = getCharacter()
 	local hum = getHumanoid()
 	local backpack = LocalPlayer:FindFirstChild("Backpack")
 
+	pcall(function()
+		if hum and tool.Parent == char then
+			hum:UnequipTools()
+		end
+		if tool.Parent == char and backpack then
+			tool.Parent = backpack
+		end
+	end)
+end
+
+local function unequipHeldFruit()
 	local heldFruit = getHeldFruitTool()
 	if not heldFruit then
 		return true
 	end
 
-	pcall(function()
-		if hum then
-			hum:UnequipTools()
-		end
-		if heldFruit.Parent == char and backpack then
-			heldFruit.Parent = backpack
-		end
-	end)
+	unequipOrDropTool(heldFruit)
 
-	local deadline = os.clock() + 0.4
+	local deadline = os.clock() + 0.35
 	while getHeldFruitTool() ~= nil and os.clock() < deadline do
-		char = getCharacter()
-		hum = getHumanoid()
-		backpack = LocalPlayer:FindFirstChild("Backpack")
-		heldFruit = getHeldFruitTool()
-		if not heldFruit then break end
-		pcall(function()
-			if hum then hum:UnequipTools() end
-			if heldFruit.Parent == char and backpack then heldFruit.Parent = backpack end
-		end)
-		task.wait(0.025)
+		unequipOrDropTool(getHeldFruitTool())
+		task.wait(0.02)
 	end
 
 	return getHeldFruitTool() == nil
@@ -548,7 +546,7 @@ local function ensureAxeEquipped()
 		pcall(function()
 			humanoid:EquipTool(axeTool)
 		end)
-		task.wait(0.025)
+		task.wait(0.02)
 		if isHoldingFruit() then
 			unequipHeldFruit()
 		end
@@ -583,7 +581,7 @@ local function reliableTeleport(cf, yOffset)
 		root.AssemblyAngularVelocity = Vector3.zero
 	end)
 
-	task.wait(0.03)
+	task.wait(0.025)
 
 	root = getRootPart()
 	if root and (root.Position - destination.Position).Magnitude <= 18 then
@@ -603,11 +601,11 @@ local function reliableTeleport(cf, yOffset)
 			root.AssemblyLinearVelocity = Vector3.zero
 			root.AssemblyAngularVelocity = Vector3.zero
 		end)
-		task.wait(0.03)
+		task.wait(0.025)
 	end
 
 	root = getRootPart()
-	return root ~= nil and (root.Position - destination.Position).Magnitude <= 22
+	return root ~= nil and (root.Position - destination.Position).Magnitude <= 24
 end
 
 local function getSafeZoneCFrame()
@@ -632,7 +630,7 @@ end
 local function returnToSafeZone(unequipAfterArrival)
 	local safeCF = getSafeZoneCFrame()
 	if safeCF then
-		State.StatusText = string.format("Storing Fruit -> Safe Zone (Z=%d)...", SAFE_ZONE_Z)
+		State.StatusText = string.format("Banking Fruit -> Safe Zone (Z=%d)...", SAFE_ZONE_Z)
 		reliableTeleport(safeCF, 3.5)
 		task.wait(0.08)
 		if unequipAfterArrival then
@@ -655,7 +653,7 @@ local function returnToLastPosition()
 	end
 	State.StatusText = "Returning to Last Position..."
 	reliableTeleport(State.LastPositionCFrame, 3.5)
-	task.wait(0.08)
+	task.wait(0.06)
 	return true
 end
 
@@ -731,7 +729,7 @@ end
 local function isZoneWhitelisted(cfg, zoneNum)
 	local selList = cfg and cfg.SelectedZones
 	if type(selList) ~= "table" or #selList == 0 then
-		return true
+		return false
 	end
 	for _, entry in ipairs(selList) do
 		if entry == "All Zones" then
@@ -819,9 +817,13 @@ local function extractMutationFromInstance(inst)
 	return "Normal"
 end
 
+-- Strict Mutation Checker:
+-- allowEmptySelection = true ONLY for Trees in "Selected Mutations" mode when no mutation is picked yet
+-- allowEmptySelection = false for Fruits & Banking so non-whitelisted mutations are NEVER collected/banked
 local function isMutationAllowedByConfig(cfg, mutName, inst, allowEmptySelection)
-	local mode = cfg and cfg.MutationMode or "Any Tree"
-	local selectedMuts = (cfg and type(cfg.SelectedMutations) == "table") and cfg.SelectedMutations or {}
+	if not cfg then return false end
+	local mode = cfg.MutationMode or "Any Tree"
+	local selectedMuts = (type(cfg.SelectedMutations) == "table") and cfg.SelectedMutations or {}
 
 	if mode == "Any Tree" then
 		return passesGiantThreshold(cfg, inst, mutName)
@@ -847,7 +849,7 @@ local function isTreeChopable(treeModel)
 	local stateAttr = treeModel:GetAttribute("State")
 	if type(stateAttr) == "string" then
 		local lowerState = stateAttr:lower()
-		if lowerState == "chopped" or lowerState == "grown" or lowerState == "broken" or lowerState == "cut" then
+		if lowerState == "chopped" or lowerState == "grown" or lowerState == "broken" or lowerState == "cut" or lowerState == "fallen" then
 			return false
 		end
 	end
@@ -916,6 +918,7 @@ local function scanZoneForTree(zNum, root, predicateFn)
 end
 
 local function findNextTreeForConfig(cfg)
+	if not cfg then return nil, nil, nil end
 	local treeZones = getTreeZonesFolder()
 	if not treeZones then return nil, nil, nil end
 
@@ -1023,8 +1026,11 @@ local function isGiantFruitItem(fruitItem)
 	return false
 end
 
+-- Strict Fruit Whitelisting for a SPECIFIC config:
+-- Never collects Giant fruits from ground; never allows empty SelectedMutations;
+-- requires explicit mutation match for that exact config.
 local function isFruitAllowedForConfig(cfg, fruitItem)
-	if not fruitItem or isGiantFruitItem(fruitItem) then
+	if not cfg or not fruitItem or isGiantFruitItem(fruitItem) then
 		return false
 	end
 
@@ -1033,29 +1039,11 @@ local function isFruitAllowedForConfig(cfg, fruitItem)
 		return false
 	end
 
-	local mode = cfg and cfg.MutationMode or "Any Tree"
-	local selectedMuts = (cfg and type(cfg.SelectedMutations) == "table") and cfg.SelectedMutations or {}
-
-	if mode == "Any Tree" then
-		return true
-	elseif mode == "Mutated Only" then
-		return fruitMut ~= "Normal"
-	elseif mode == "Selected Mutations" then
-		if #selectedMuts == 0 then
-			return false
-		end
-		for _, wanted in ipairs(selectedMuts) do
-			if fruitMut == wanted then
-				return true
-			end
-		end
-		return false
-	end
-
-	return false
+	return isMutationAllowedByConfig(cfg, fruitMut, fruitItem, false)
 end
 
 local function isFruitAllowedInAnyActiveConfig(fruitItem)
+	if not fruitItem then return false end
 	if State.Config1Enabled and isFruitAllowedForConfig(State.Config1, fruitItem) then
 		return true
 	end
@@ -1066,6 +1054,7 @@ local function isFruitAllowedInAnyActiveConfig(fruitItem)
 end
 
 local function findPriorityFruitForConfig(cfg)
+	if not cfg then return nil, nil end
 	local gf = getGroundFruitsFolder()
 	if not gf then return nil, nil end
 
@@ -1090,11 +1079,13 @@ local function findPriorityFruitForConfig(cfg)
 	return bestFruit, bestPrompt
 end
 
+-- Immediately unequip any held fruit that is NOT whitelisted in an active config.
+-- Only bank to Safe Zone if held fruit IS explicitly allowed in an active config.
 local function enforceHeldFruitWhitelist()
 	local held = getHeldFruitTool()
 	if not held then return false end
 
-	if isFruitAllowedInAnyActiveConfig(held) then
+	if isAnyFarmEnabled() and isFruitAllowedInAnyActiveConfig(held) then
 		if State.ReturnToSafeAfterFruit then
 			captureLastPositionIfNeeded()
 			returnToSafeZone(true)
@@ -1107,6 +1098,8 @@ local function enforceHeldFruitWhitelist()
 end
 
 local function collectOneFruitForConfig(cfg, configName)
+	if not cfg then return false end
+
 	if enforceHeldFruitWhitelist() then
 		return true
 	end
@@ -1124,11 +1117,11 @@ local function collectOneFruitForConfig(cfg, configName)
 
 	local mutName = extractMutationFromInstance(fruitItem)
 	State.DetectedText = string.format("[%s] Fruit: %s [%s]", configName, fruitItem.Name, mutName)
-	State.StatusText = string.format("[%s] Storing/Collecting Fruit: %s", configName, fruitItem.Name)
+	State.StatusText = string.format("[%s] Banking Whitelisted Fruit: %s", configName, fruitItem.Name)
 	State.LastHeartbeatClock = os.clock()
 	reliableTeleport(fCF, 3.5)
 
-	local deadline = os.clock() + 1.2
+	local deadline = os.clock() + 1.4
 	while fruitItem.Parent and (not gf or fruitItem.Parent == gf) and not isHoldingFruit() and os.clock() < deadline and isAnyFarmEnabled() do
 		State.LastHeartbeatClock = os.clock()
 		reliableTeleport(fCF, 3.5)
@@ -1142,9 +1135,14 @@ local function collectOneFruitForConfig(cfg, configName)
 	end
 
 	local removedFromGround = (fruitItem.Parent == nil) or (gf and fruitItem.Parent ~= gf)
-	local nowHolding = isHoldingFruit()
+	local held = getHeldFruitTool()
 
-	if removedFromGround or nowHolding then
+	if held and not isFruitAllowedForConfig(cfg, held) and not isFruitAllowedInAnyActiveConfig(held) then
+		unequipHeldFruit()
+		return false
+	end
+
+	if removedFromGround or held ~= nil then
 		State.FruitsCollectedSession += 1
 		if State.ReturnToSafeAfterFruit then
 			returnToSafeZone(true)
@@ -1157,7 +1155,9 @@ local function collectOneFruitForConfig(cfg, configName)
 	return false
 end
 
-local function chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zoneNum)
+-- Chop a single tree until broken/chopped (up to 25s for tough Zone 15+ trees).
+-- allowFruitPickup = true ONLY for Config 1 / Config 2; FALSE for Chocolate trees so Chocolate fruits aren't banked unless whitelisted.
+local function chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zoneNum, allowFruitPickup)
 	local chopRemote = getTreeChopRemote()
 	local hitRemote = getTreeHitRemote()
 	if not chopRemote then
@@ -1185,9 +1185,8 @@ local function chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zone
 	end
 
 	local startTime = os.clock()
-	local maxChopDuration = 8.0
 
-	while isAnyFarmEnabled() and isTreeChopable(treeModel) and (os.clock() - startTime) < maxChopDuration do
+	while isAnyFarmEnabled() and isTreeChopable(treeModel) and (os.clock() - startTime) < MAX_TREE_CHOP_SECONDS do
 		State.LastHeartbeatClock = os.clock()
 		strictlyUnholdFruitBeforeAxe()
 		ensureAxeEquipped()
@@ -1195,7 +1194,7 @@ local function chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zone
 		local currentCF = getTreePivotCFrame(treeModel)
 		if currentCF then
 			local root = getRootPart()
-			if root and (root.Position - currentCF.Position).Magnitude > 16 then
+			if root and (root.Position - currentCF.Position).Magnitude > 14 then
 				reliableTeleport(currentCF * CFrame.new(0, 0, 4.5), 3.5)
 			else
 				requestStreamPosition(currentCF.Position)
@@ -1203,7 +1202,9 @@ local function chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zone
 		end
 
 		State.DetectedText = string.format("[%s] Z%d %s [%s]", configName, zoneNum or 0, treeModel.Name, mutName)
-		State.StatusText = string.format("[%s] Chopping Z%d %s [%s]", configName, zoneNum or 0, treeModel.Name, mutName)
+		State.StatusText = string.format("[%s] Chopping Z%d %s [%s] (%.1fs)",
+			configName, zoneNum or 0, treeModel.Name, mutName, os.clock() - startTime)
+
 		pcall(function()
 			chopRemote:FireServer(treeModel)
 			if hitRemote then
@@ -1216,6 +1217,17 @@ local function chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zone
 
 	if mutName == "Chocolate" then
 		State.ChocolateTreesChopped += 1
+	end
+
+	strictlyUnholdFruitBeforeAxe()
+
+	if allowFruitPickup and cfg then
+		local collectedAfterChop = collectOneFruitForConfig(cfg, configName)
+		if not collectedAfterChop and State.ReturnToLastPosition then
+			returnToLastPosition()
+		end
+	elseif State.ReturnToLastPosition then
+		returnToLastPosition()
 	end
 
 	return true
@@ -1347,12 +1359,7 @@ local function registerControl(defaultValue, element, setterFn)
 	})
 end
 
--- Auto Farm Tab UI (Updated Every 0.1s)
-local StatusParagraph = FarmTab:CreateParagraph({
-	Title = "Farm Status",
-	Content = "Detected: None | Status: Idle | Tool: Not Equipped | Fruits: 0 | Choc Trees: 0"
-})
-
+-- Strict Detection Snapshot (Only Whitelisted Targets)
 local function refreshDetectedSnapshot()
 	if not isAnyFarmEnabled() then
 		State.DetectedText = "None"
@@ -1395,6 +1402,12 @@ local function refreshDetectedSnapshot()
 
 	State.DetectedText = "None"
 end
+
+-- Auto Farm Tab UI (Updated Every 0.1s)
+local StatusParagraph = FarmTab:CreateParagraph({
+	Title = "Farm Status",
+	Content = "Detected: None | Status: Idle | Tool: Not Equipped | Fruits: 0 | Choc Trees: 0"
+})
 
 task.spawn(function()
 	while task.wait(0.1) do
@@ -1863,6 +1876,31 @@ Workspace.DescendantAdded:Connect(function(desc)
 	end
 end)
 
+-- Immediately prevent holding/banking non-whitelisted fruit tools when added
+LocalPlayer.CharacterAdded:Connect(function(newChar)
+	newChar.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") and not NON_FRUIT_TOOLS[child.Name] and not isAxeTool(child) then
+			if isAnyFarmEnabled() and not isFruitAllowedInAnyActiveConfig(child) then
+				task.defer(function()
+					unequipOrDropTool(child)
+				end)
+			end
+		end
+	end)
+end)
+
+if LocalPlayer.Character then
+	LocalPlayer.Character.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") and not NON_FRUIT_TOOLS[child.Name] and not isAxeTool(child) then
+			if isAnyFarmEnabled() and not isFruitAllowedInAnyActiveConfig(child) then
+				task.defer(function()
+					unequipOrDropTool(child)
+				end)
+			end
+		end
+	end)
+end
+
 Players.PlayerRemoving:Connect(function(plr)
 	if State.PlayerESPEnabled then
 		pcall(function()
@@ -1935,16 +1973,16 @@ RunService.RenderStepped:Connect(function()
 	end
 end)
 
--- Strict Per-Config Step Execution (Fruits First, Then Trees)
+-- Strict Per-Config Step Execution:
+-- Checks ONLY whitelisted fruits and whitelisted trees for that config.
 local function executeStrictConfigPass(cfg, configName)
-	if not isAnyFarmEnabled() then return false end
+	if not isAnyFarmEnabled() or not cfg then return false end
 
 	if enforceHeldFruitWhitelist() then
 		State.LastHeartbeatClock = os.clock()
 		return true
 	end
 
-	-- Priority A: Store/Collect whitelisted fruits for this config
 	local fruitItem = findPriorityFruitForConfig(cfg)
 	if fruitItem then
 		State.LastHeartbeatClock = os.clock()
@@ -1954,23 +1992,18 @@ local function executeStrictConfigPass(cfg, configName)
 		return true
 	end
 
-	-- Priority B: Chop whitelisted trees for this config
 	local treeModel, mutName, zoneNum = findNextTreeForConfig(cfg)
 	if treeModel then
 		State.LastHeartbeatClock = os.clock()
 		State.DetectedText = string.format("[%s] Z%d %s [%s]", configName, zoneNum or 0, treeModel.Name, mutName)
-		chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zoneNum)
-		local collectedAfterChop = collectOneFruitForConfig(cfg, configName)
-		if not collectedAfterChop and State.ReturnToLastPosition then
-			returnToLastPosition()
-		end
+		chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zoneNum, true)
 		return true
 	end
 
 	return false
 end
 
--- Main Strict Automation Loop + Watchdog (Strictness Level 9999999999999999999999)
+-- Main Infinite Automation Loop (Until Toggled Off)
 task.spawn(function()
 	local idleSinceClock = nil
 
@@ -1985,7 +2018,7 @@ task.spawn(function()
 
 			local didAction = false
 
-			-- 1-3: Config 1 Fruits & Trees
+			-- Config 1 Whitelisted Fruits & Trees
 			if State.Config1Enabled then
 				State.ActiveConfigLabel = "Config 1"
 				if executeStrictConfigPass(State.Config1, "Config 1") then
@@ -1993,7 +2026,7 @@ task.spawn(function()
 				end
 			end
 
-			-- 4-6: Config 2 Fruits & Trees
+			-- Config 2 Whitelisted Fruits & Trees (e.g., Zone 15 all trees)
 			if not didAction and State.Config2Enabled then
 				State.ActiveConfigLabel = "Config 2"
 				if executeStrictConfigPass(State.Config2, "Config 2") then
@@ -2001,7 +2034,7 @@ task.spawn(function()
 				end
 			end
 
-			-- 7: Chocolate Trees (Christmas Event)
+			-- Chocolate Trees (Christmas Event): Chop only; do NOT bank Chocolate fruit unless whitelisted
 			if not didAction and State.AutoChopChocolate then
 				State.ActiveConfigLabel = "Chocolate"
 				local chocTree, chocMut, chocZone = findNextChocolateTree()
@@ -2010,17 +2043,13 @@ task.spawn(function()
 					idleSinceClock = nil
 					State.LastHeartbeatClock = os.clock()
 					State.DetectedText = string.format("[Chocolate] Z%d %s [%s]", chocZone or 0, chocTree.Name, chocMut)
-					chopSingleTreeForConfig(State.Config1, "Chocolate", chocTree, chocMut, chocZone)
-					if State.ReturnToLastPosition then
-						returnToLastPosition()
-					end
+					chopSingleTreeForConfig(nil, "Chocolate", chocTree, chocMut, chocZone, false)
 				end
 			end
 
-			-- 8-9: Strict Idle & Training Enforcement
+			-- Idle 3s -> Auto Train when no whitelisted targets remain
 			refreshDetectedSnapshot()
 			if didAction or State.DetectedText ~= "None" then
-				-- Strictly NEVER idle when a whitelisted tree or fruit is detected
 				idleSinceClock = nil
 				State.LastHeartbeatClock = os.clock()
 				task.wait(0.02)
@@ -2036,7 +2065,7 @@ task.spawn(function()
 					State.LastHeartbeatClock = os.clock()
 					task.wait(0.08)
 				else
-					State.StatusText = string.format("Idle (%.1fs / %.1fs) - No targets detected",
+					State.StatusText = string.format("Idle (%.1fs / %.1fs) - No whitelisted targets",
 						math.min(idleElapsed, IDLE_TRAIN_DELAY), IDLE_TRAIN_DELAY)
 					task.wait(0.05)
 				end
@@ -2051,7 +2080,7 @@ task.spawn(function()
 	end
 end)
 
--- Watchdog: Prevents any silent stall/freeze when farming is toggled ON
+-- Watchdog: Ensures active farm never stays stalled
 task.spawn(function()
 	while task.wait(0.25) do
 		if isAnyFarmEnabled() then
@@ -2084,7 +2113,7 @@ if State.PlayerESPEnabled then
 end
 
 Rayfield:Notify({
-	Title = "Chop & Grow | Auto Farm v2.5",
-	Content = "Strictness 9999999999999999999999 active: 0.1s status, zero stall & 3s idle training.",
+	Title = "Chop & Grow | Auto Farm v2.6",
+	Content = "Strict whitelists, Chocolate chop-only, 25s Zone 15+ chop budget & infinite loop active.",
 	Duration = 4
 })

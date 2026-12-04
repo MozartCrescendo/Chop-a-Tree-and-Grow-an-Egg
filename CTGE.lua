@@ -1,5 +1,5 @@
--- v2.2: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
--- Updates: Fixed Config 1 & Config 2 chopping/fruit collection, live detected target in Farm Status, exact 9-step priority loop
+-- v2.3: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
+-- Updates: Fixed character teleportation (PivotTo + CFrame + velocity/seat/anchor handling) across trees, fruits, safe zone (Z=200), last position & training
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -58,9 +58,9 @@ local LEGACY_STATE_FILES = {
 }
 
 local Window = Rayfield:CreateWindow({
-	Name = "Chop & Grow | Auto Farm v2.2",
+	Name = "Chop & Grow | Auto Farm v2.3",
 	LoadingTitle = "Chop a Tree and Grow an Egg",
-	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v2.2",
+	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v2.3",
 	ConfigurationSaving = {
 		Enabled = true,
 		FolderName = CONFIG_FOLDER,
@@ -567,40 +567,87 @@ local function ensureAxeEquipped()
 end
 
 -- Movement, Last Position, Safe Zone & Training Area Helpers
+local function applyCFrameToCharacter(char, root, cf)
+	if char and char:IsA("Model") then
+		pcall(function()
+			char:PivotTo(cf)
+		end)
+	end
+	if root and root:IsA("BasePart") then
+		pcall(function()
+			root.CFrame = cf
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end
+end
+
 local function reliableTeleport(cf, yOffset)
+	local char = getCharacter()
 	local root = getRootPart()
 	local hum = getHumanoid()
-	if not root or not cf then return false end
+	if not char or not root or not cf then return false end
 
-	local offsetY = (type(yOffset) == "number") and yOffset or 3.5
-	local destination = cf + Vector3.new(0, offsetY, 0)
+	local offsetY = (type(yOffset) == "number") and yOffset or 4.0
+	local destination = CFrame.new(cf.Position + Vector3.new(0, offsetY, 0)) * CFrame.Angles(0, select(2, cf:ToOrientation()), 0)
 
 	requestStreamPosition(destination.Position)
 
-	for _ = 1, 4 do
-		pcall(function()
-			if hum and hum.SeatPart then
-				hum.Sit = false
-			end
-			if hum and hum.PlatformStand and not State.WalkSpeedEnabled then
-				hum.PlatformStand = false
-			end
-			root.AssemblyLinearVelocity = Vector3.zero
-			root.AssemblyAngularVelocity = Vector3.zero
-			root.CFrame = destination
-		end)
+	local wasAnchored = root.Anchored
+	pcall(function()
+		if hum and hum.SeatPart then
+			hum.Sit = false
+		end
+		if hum then
+			hum.PlatformStand = false
+			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end
+		root.Anchored = true
+	end)
 
-		task.wait(0.04)
+	applyCFrameToCharacter(char, root, destination)
+	task.wait(0.05)
 
+	pcall(function()
+		root.Anchored = wasAnchored
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end)
+
+	for attempt = 1, 4 do
+		char = getCharacter()
 		root = getRootPart()
-		if root and (root.Position - destination.Position).Magnitude <= 14 then
+		if not char or not root then break end
+
+		if (root.Position - destination.Position).Magnitude <= 16 then
 			pcall(function()
+				root.Anchored = false
 				root.AssemblyLinearVelocity = Vector3.zero
 				root.AssemblyAngularVelocity = Vector3.zero
 			end)
 			requestStreamPosition(root.Position)
 			return true
 		end
+
+		pcall(function()
+			if hum and hum.SeatPart then
+				hum.Sit = false
+			end
+			root.Anchored = true
+		end)
+		applyCFrameToCharacter(char, root, destination)
+		task.wait(0.05 * attempt)
+		pcall(function()
+			root.Anchored = false
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end
+
+	root = getRootPart()
+	if root and (root.Position - destination.Position).Magnitude <= 20 then
+		requestStreamPosition(root.Position)
+		return true
 	end
 
 	return false
@@ -611,12 +658,13 @@ local function getSafeZoneCFrame()
 	if root then
 		local pos = root.Position
 		local _, yaw, _ = root.CFrame:ToOrientation()
-		return CFrame.new(pos.X, pos.Y, SAFE_ZONE_Z) * CFrame.Angles(0, yaw, 0)
+		local safeY = math.max(pos.Y, 4)
+		return CFrame.new(pos.X, safeY, SAFE_ZONE_Z) * CFrame.Angles(0, yaw, 0)
 	end
 	if State.SafeCFrame then
 		return State.SafeCFrame
 	end
-	return nil
+	return CFrame.new(0, 5, SAFE_ZONE_Z)
 end
 
 local function isInSafeZone(root)
@@ -632,8 +680,8 @@ local function returnToSafeZone(unequipAfterArrival)
 	local safeCF = getSafeZoneCFrame()
 	if safeCF then
 		State.StatusText = string.format("Returning to Safe Zone (Z=%d)...", SAFE_ZONE_Z)
-		reliableTeleport(safeCF, 0)
-		task.wait(0.2)
+		reliableTeleport(safeCF, 4.0)
+		task.wait(0.15)
 		if unequipAfterArrival then
 			unequipHeldFruit()
 		end
@@ -656,8 +704,8 @@ local function returnToLastPosition()
 		return false
 	end
 	State.StatusText = "Returning to Last Position..."
-	reliableTeleport(State.LastPositionCFrame, 3.5)
-	task.wait(0.2)
+	reliableTeleport(State.LastPositionCFrame, 4.0)
+	task.wait(0.15)
 	return true
 end
 
@@ -716,7 +764,7 @@ local function performAutoTrainStep()
 	local root = getRootPart()
 	if trainCF and root and (root.Position - trainCF.Position).Magnitude > 14 then
 		State.StatusText = "Teleporting to Training Area (Idle 3s)..."
-		reliableTeleport(trainCF, 3.5)
+		reliableTeleport(trainCF, 4.0)
 	else
 		State.StatusText = "Auto Training (Idle 3s)..."
 	end
@@ -1133,11 +1181,11 @@ local function collectOneFruitForConfig(cfg, configName)
 
 	State.DetectedText = string.format("[%s] Fruit: %s", configName, fruitItem.Name)
 	State.StatusText = string.format("[%s] Picking up fruit: %s", configName, fruitItem.Name)
-	reliableTeleport(fCF, 3.5)
+	reliableTeleport(fCF, 4.0)
 
 	local deadline = os.clock() + 3.0
 	while fruitItem.Parent and (not gf or fruitItem.Parent == gf) and not isHoldingFruit() and os.clock() < deadline and isAnyFarmEnabled() do
-		reliableTeleport(fCF, 3.5)
+		reliableTeleport(fCF, 4.0)
 		if not prompt or not prompt.Parent then
 			prompt = findFruitPrompt(fruitItem)
 		end
@@ -1186,7 +1234,7 @@ local function chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zone
 
 	if tCF then
 		State.StatusText = string.format("[%s] Teleporting to Z%d %s...", configName, zoneNum or 0, treeModel.Name)
-		reliableTeleport(tCF * CFrame.new(0, 0, 5), 3.5)
+		reliableTeleport(tCF * CFrame.new(0, 0, 5), 4.0)
 	end
 
 	local startTime = os.clock()
@@ -1198,8 +1246,8 @@ local function chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zone
 		local currentCF = getTreePivotCFrame(treeModel)
 		if currentCF then
 			local root = getRootPart()
-			if root and (root.Position - currentCF.Position).Magnitude > 14 then
-				reliableTeleport(currentCF * CFrame.new(0, 0, 5), 3.5)
+			if root and (root.Position - currentCF.Position).Magnitude > 16 then
+				reliableTeleport(currentCF * CFrame.new(0, 0, 5), 4.0)
 			else
 				requestStreamPosition(currentCF.Position)
 			end
@@ -1943,7 +1991,6 @@ task.spawn(function()
 
 			local cycleWorked = false
 
-			-- Steps 1-3: Config 1 fruits & trees repeatedly until none detected
 			if State.Config1Enabled then
 				State.ActiveConfigLabel = "Config 1"
 				if runConfigCycle(State.Config1, "Config 1") then
@@ -1951,7 +1998,6 @@ task.spawn(function()
 				end
 			end
 
-			-- Steps 4-6: Config 2 fruits & trees repeatedly until none detected
 			if not cycleWorked and State.Config2Enabled then
 				State.ActiveConfigLabel = "Config 2"
 				if runConfigCycle(State.Config2, "Config 2") then
@@ -1959,7 +2005,6 @@ task.spawn(function()
 				end
 			end
 
-			-- Step 7: Auto Chop Chocolate Trees (Christmas Event)
 			if not cycleWorked and State.AutoChopChocolate then
 				State.ActiveConfigLabel = "Chocolate"
 				local chocTree, chocMut, chocZone = findNextChocolateTree()
@@ -1975,7 +2020,6 @@ task.spawn(function()
 				end
 			end
 
-			-- Steps 8-9: If none detected, wait 3s idle then Auto Train, while keeping detection loop running
 			if cycleWorked then
 				idleSinceClock = nil
 			else
@@ -2021,7 +2065,7 @@ if State.PlayerESPEnabled then
 end
 
 Rayfield:Notify({
-	Title = "Chop & Grow | Auto Farm v2.2",
-	Content = "Priority flow & live detection status active.",
+	Title = "Chop & Grow | Auto Farm v2.3",
+	Content = "Enhanced character & safe-zone teleportation active.",
 	Duration = 4
 })

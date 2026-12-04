@@ -1,5 +1,5 @@
--- v2.1: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
--- Updates: 4 tabs (Auto Farm, Config 1, Config 2, Player), duplicated Config 1/2 settings, per-config farm toggles, Christmas Event label
+-- v2.2: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
+-- Updates: Fixed Config 1 & Config 2 chopping/fruit collection, live detected target in Farm Status, exact 9-step priority loop
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -58,9 +58,9 @@ local LEGACY_STATE_FILES = {
 }
 
 local Window = Rayfield:CreateWindow({
-	Name = "Chop & Grow | Auto Farm v2.1",
+	Name = "Chop & Grow | Auto Farm v2.2",
 	LoadingTitle = "Chop a Tree and Grow an Egg",
-	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v2.1",
+	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v2.2",
 	ConfigurationSaving = {
 		Enabled = true,
 		FolderName = CONFIG_FOLDER,
@@ -139,7 +139,6 @@ local function createDefaultProfile()
 end
 
 local Defaults = {
-	-- Auto Farm Defaults
 	Config1Enabled = false,
 	Config2Enabled = false,
 	Config1 = createDefaultProfile(),
@@ -149,7 +148,6 @@ local Defaults = {
 	ReturnToSafeAfterFruit = true,
 	ReturnToLastPosition = true,
 
-	-- Player Tab Defaults (All Off by Default)
 	WalkSpeedEnabled = false,
 	WalkSpeed = OriginalWorldValues.WalkSpeed,
 	JumpPowerEnabled = false,
@@ -165,7 +163,6 @@ local Defaults = {
 
 -- Runtime State
 local State = {
-	-- Auto Farm State (Permanent return to Safe Zone Z=200 & Last Position)
 	Config1Enabled = Defaults.Config1Enabled,
 	Config2Enabled = Defaults.Config2Enabled,
 	Config1 = createDefaultProfile(),
@@ -179,9 +176,9 @@ local State = {
 	ChocolateTreesChopped = 0,
 	SafeCFrame = nil,
 	ActiveConfigLabel = "None",
+	DetectedText = "None",
 	StatusText = "Idle",
 
-	-- Player State
 	WalkSpeedEnabled = Defaults.WalkSpeedEnabled,
 	WalkSpeed = Defaults.WalkSpeed,
 	JumpPowerEnabled = Defaults.JumpPowerEnabled,
@@ -200,7 +197,7 @@ local UIControls = {}
 local SavedPromptDurations = setmetatable({}, { __mode = "k" })
 
 local function isAnyFarmEnabled()
-	return State.Config1Enabled or State.Config2Enabled
+	return State.Config1Enabled or State.Config2Enabled or State.AutoChopChocolate
 end
 
 local function cloneStringArray(arr)
@@ -302,7 +299,6 @@ local function applyDecodedState(data)
 	if type(data.Config1Enabled) == "boolean" then State.Config1Enabled = data.Config1Enabled end
 	if type(data.Config2Enabled) == "boolean" then State.Config2Enabled = data.Config2Enabled end
 
-	-- Backward compatibility with v2.0 single Enabled toggle
 	if data.Config1Enabled == nil and data.Config2Enabled == nil and type(data.Enabled) == "boolean" then
 		State.Config1Enabled = data.Enabled
 	end
@@ -310,7 +306,6 @@ local function applyDecodedState(data)
 	if type(data.Config1) == "table" then
 		applyProfileData(State.Config1, data.Config1)
 	else
-		-- Backward compatibility with v2.0 top-level config fields
 		applyProfileData(State.Config1, data)
 	end
 
@@ -321,7 +316,6 @@ local function applyDecodedState(data)
 	if type(data.AutoChopChocolate) == "boolean" then State.AutoChopChocolate = data.AutoChopChocolate end
 	if type(data.AutoTrainEnabled) == "boolean" then State.AutoTrainEnabled = data.AutoTrainEnabled end
 
-	-- Permanently enabled in v2.1
 	State.ReturnToSafeAfterFruit = true
 	State.ReturnToLastPosition = true
 
@@ -449,11 +443,18 @@ local function getRootPart()
 	return char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
 end
 
+local function isAxeTool(tool)
+	if not tool or not tool:IsA("Tool") then return false end
+	if tool.Name == "Axe" then return true end
+	if tostring(tool.Name):lower():find("axe") then return true end
+	return false
+end
+
 local function getHeldFruitTool()
 	local char = getCharacter()
 	if not char then return nil end
 	for _, item in ipairs(char:GetChildren()) do
-		if item:IsA("Tool") and not NON_FRUIT_TOOLS[item.Name] then
+		if item:IsA("Tool") and not NON_FRUIT_TOOLS[item.Name] and not isAxeTool(item) then
 			return item
 		end
 	end
@@ -521,11 +522,24 @@ local function isAxeEquipped()
 	local char = getCharacter()
 	if not char then return false end
 	for _, item in ipairs(char:GetChildren()) do
-		if item:IsA("Tool") and item.Name == "Axe" then
+		if isAxeTool(item) then
 			return true
 		end
 	end
 	return false
+end
+
+local function findAxeInBackpack()
+	local backpack = LocalPlayer:FindFirstChild("Backpack")
+	if not backpack then return nil end
+	local exact = backpack:FindFirstChild("Axe")
+	if isAxeTool(exact) then return exact end
+	for _, item in ipairs(backpack:GetChildren()) do
+		if isAxeTool(item) then
+			return item
+		end
+	end
+	return nil
 end
 
 local function ensureAxeEquipped()
@@ -538,11 +552,8 @@ local function ensureAxeEquipped()
 	end
 
 	local humanoid = getHumanoid()
-	local backpack = LocalPlayer:FindFirstChild("Backpack")
-	if not humanoid or not backpack then return false end
-
-	local axeTool = backpack:FindFirstChild("Axe")
-	if axeTool and axeTool:IsA("Tool") then
+	local axeTool = findAxeInBackpack()
+	if humanoid and axeTool then
 		pcall(function()
 			humanoid:EquipTool(axeTool)
 		end)
@@ -718,7 +729,7 @@ local function performAutoTrainStep()
 	end
 end
 
--- Zone & Mutation Helpers (Parameterized by Active Config Profile)
+-- Zone & Mutation Helpers
 local function isZoneWhitelisted(cfg, zoneNum)
 	local selList = cfg and cfg.SelectedZones
 	if type(selList) ~= "table" or #selList == 0 then
@@ -802,6 +813,11 @@ local function extractMutationFromInstance(inst)
 	if tostring(inst.Name):lower():find("giant") then
 		return "Giant"
 	end
+	for _, m in ipairs(MUTATIONS) do
+		if tostring(inst.Name):lower():find(m:lower(), 1, true) then
+			return m
+		end
+	end
 	return "Normal"
 end
 
@@ -828,8 +844,9 @@ local function isMutationWhitelistedForTree(cfg, mutName, inst)
 end
 
 local function isChocolateWhitelistedForFruit(cfg)
-	local mode = cfg and cfg.MutationMode or "Any Tree"
-	local selectedMuts = (cfg and type(cfg.SelectedMutations) == "table") and cfg.SelectedMutations or {}
+	if not cfg then return false end
+	local mode = cfg.MutationMode or "Any Tree"
+	local selectedMuts = (type(cfg.SelectedMutations) == "table") and cfg.SelectedMutations or {}
 
 	if mode == "Any Tree" or mode == "Mutated Only" then
 		return true
@@ -847,18 +864,18 @@ local function isChocolateWhitelistedForFruit(cfg)
 	return false
 end
 
-local function canChopTree(cfg, treeModel, mutName)
-	if State.AutoChopChocolate and mutName == "Chocolate" then
-		return true
-	end
+local function canChopTreeForConfig(cfg, treeModel, mutName)
 	return isMutationWhitelistedForTree(cfg, mutName, treeModel)
 end
 
 local function isTreeChopable(treeModel)
 	if not treeModel or not treeModel.Parent then return false end
 	local stateAttr = treeModel:GetAttribute("State")
-	if type(stateAttr) == "string" and stateAttr:lower() ~= "standing" then
-		return false
+	if type(stateAttr) == "string" then
+		local lowerState = stateAttr:lower()
+		if lowerState == "chopped" or lowerState == "grown" or lowerState == "broken" or lowerState == "cut" then
+			return false
+		end
 	end
 	local health = treeModel:GetAttribute("Health")
 	if type(health) == "number" and health <= 0 then
@@ -868,15 +885,20 @@ local function isTreeChopable(treeModel)
 end
 
 local function getTreePivotCFrame(treeModel)
-	local ok, cf = pcall(function()
-		return treeModel:GetPivot()
-	end)
-	if ok and cf then return cf end
+	if not treeModel then return nil end
+	if treeModel:IsA("Model") then
+		local ok, cf = pcall(function()
+			return treeModel:GetPivot()
+		end)
+		if ok and cf then return cf end
+	elseif treeModel:IsA("BasePart") then
+		return treeModel.CFrame
+	end
 	local hitbox = treeModel:FindFirstChild("Hitbox") or treeModel:FindFirstChildWhichIsA("BasePart", true)
 	return hitbox and hitbox.CFrame or nil
 end
 
-local function scanZoneForTree(cfg, zNum, root)
+local function scanZoneForTree(zNum, root, predicateFn)
 	local zoneFolder = getTreeZonesFolder()
 	zoneFolder = zoneFolder and zoneFolder:FindFirstChild("Zone" .. tostring(zNum)) or nil
 	local treesFolder = zoneFolder and zoneFolder:FindFirstChild("Trees") or nil
@@ -898,9 +920,9 @@ local function scanZoneForTree(cfg, zNum, root)
 
 	local bestTree, bestDist, bestMut = nil, math.huge, "Normal"
 	for _, treeModel in ipairs(treesFolder:GetChildren()) do
-		if treeModel:IsA("Model") and isTreeChopable(treeModel) then
+		if (treeModel:IsA("Model") or treeModel:IsA("BasePart")) and isTreeChopable(treeModel) then
 			local mutName = extractMutationFromInstance(treeModel)
-			if canChopTree(cfg, treeModel, mutName) then
+			if predicateFn(treeModel, mutName, zNum) then
 				local tCF = getTreePivotCFrame(treeModel)
 				local dist = (root and tCF) and (root.Position - tCF.Position).Magnitude or (zNum * 50)
 				if dist < bestDist then
@@ -924,7 +946,9 @@ local function findNextTreeForConfig(cfg)
 
 	for zNum = 1, 17 do
 		if isZoneWhitelisted(cfg, zNum) then
-			local treeModel, dist, mutName = scanZoneForTree(cfg, zNum, root)
+			local treeModel, dist, mutName = scanZoneForTree(zNum, root, function(tModel, mName)
+				return canChopTreeForConfig(cfg, tModel, mName)
+			end)
 			if treeModel then
 				local score = (dist < math.huge) and dist or (zNum * 100)
 				if score < bestScore then
@@ -940,6 +964,30 @@ local function findNextTreeForConfig(cfg)
 	return bestTree, bestMut, bestZone
 end
 
+local function findNextChocolateTree()
+	local treeZones = getTreeZonesFolder()
+	if not treeZones then return nil, nil, nil end
+
+	local root = getRootPart()
+	local bestTree, bestScore, bestZone = nil, math.huge, nil
+
+	for zNum = 1, 17 do
+		local treeModel, dist, mutName = scanZoneForTree(zNum, root, function(_, mName)
+			return mName == "Chocolate"
+		end)
+		if treeModel then
+			local score = (dist < math.huge) and dist or (zNum * 100)
+			if score < bestScore then
+				bestScore = score
+				bestTree = treeModel
+				bestZone = zNum
+			end
+		end
+	end
+
+	return bestTree, "Chocolate", bestZone
+end
+
 -- Fruit Pickup Helpers
 local function findFruitPrompt(fruitInst)
 	for _, desc in ipairs(fruitInst:GetDescendants()) do
@@ -951,8 +999,12 @@ local function findFruitPrompt(fruitInst)
 end
 
 local function getFruitPosition(fruitInst, prompt)
-	if prompt and prompt.Parent and prompt.Parent:IsA("BasePart") then
-		return prompt.Parent.CFrame
+	if prompt and prompt.Parent then
+		if prompt.Parent:IsA("BasePart") then
+			return prompt.Parent.CFrame
+		elseif prompt.Parent:IsA("Attachment") then
+			return prompt.Parent.WorldCFrame
+		end
 	end
 	if fruitInst:IsA("Model") then
 		local ok, cf = pcall(function() return fruitInst:GetPivot() end)
@@ -968,7 +1020,7 @@ local function triggerPromptSafe(prompt)
 	if not prompt or not prompt.Parent then return false end
 	pcall(function()
 		prompt.HoldDuration = 0
-		prompt.MaxActivationDistance = math.max(prompt.MaxActivationDistance, 25)
+		prompt.MaxActivationDistance = math.max(prompt.MaxActivationDistance, 30)
 	end)
 	if type(fireproximityprompt) == "function" then
 		local ok = pcall(fireproximityprompt, prompt)
@@ -998,29 +1050,31 @@ local function isFruitAllowedForPickup(cfg, fruitItem)
 		return false
 	end
 
-	local rawMut = fruitItem:GetAttribute("Mutation")
-	local fruitMut = (type(rawMut) == "string" and rawMut ~= "" and rawMut ~= "Normal")
-		and rawMut
-		or extractMutationFromInstance(fruitItem)
-
+	local fruitMut = extractMutationFromInstance(fruitItem)
 	if fruitMut == "Giant" then
 		return false
 	end
 
-	if fruitMut == "Chocolate" and not isChocolateWhitelistedForFruit(cfg) then
-		return false
-	end
-
-	if rawMut ~= nil and rawMut ~= "" and rawMut ~= "Normal" then
-		return isMutationWhitelistedForTree(cfg, fruitMut, fruitItem)
+	if fruitMut == "Chocolate" then
+		return State.AutoChopChocolate or isChocolateWhitelistedForFruit(cfg)
 	end
 
 	local mode = cfg and cfg.MutationMode or "Any Tree"
 	local selectedMuts = (cfg and type(cfg.SelectedMutations) == "table") and cfg.SelectedMutations or {}
 
-	if mode == "Mutated Only" then
-		return false
-	elseif mode == "Selected Mutations" and #selectedMuts > 0 then
+	if mode == "Any Tree" then
+		return true
+	elseif mode == "Mutated Only" then
+		return fruitMut ~= "Normal"
+	elseif mode == "Selected Mutations" then
+		if #selectedMuts == 0 then
+			return true
+		end
+		for _, wanted in ipairs(selectedMuts) do
+			if fruitMut == wanted then
+				return true
+			end
+		end
 		return false
 	end
 
@@ -1077,6 +1131,7 @@ local function collectOneFruitForConfig(cfg, configName)
 
 	captureLastPositionIfNeeded()
 
+	State.DetectedText = string.format("[%s] Fruit: %s", configName, fruitItem.Name)
 	State.StatusText = string.format("[%s] Picking up fruit: %s", configName, fruitItem.Name)
 	reliableTeleport(fCF, 3.5)
 
@@ -1150,6 +1205,7 @@ local function chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zone
 			end
 		end
 
+		State.DetectedText = string.format("[%s] Z%d %s [%s]", configName, zoneNum or 0, treeModel.Name, mutName)
 		State.StatusText = string.format("[%s] Chopping Z%d %s [%s]", configName, zoneNum or 0, treeModel.Name, mutName)
 		pcall(function()
 			chopRemote:FireServer(treeModel)
@@ -1298,7 +1354,7 @@ end
 -- Auto Farm Tab UI
 local StatusParagraph = FarmTab:CreateParagraph({
 	Title = "Farm Status",
-	Content = "Status: Idle | Fruits: 0 | Choc Trees: 0"
+	Content = "Detected: None | Status: Idle | Fruits: 0 | Choc Trees: 0"
 })
 
 task.spawn(function()
@@ -1307,8 +1363,8 @@ task.spawn(function()
 			local equippedStr = isAxeEquipped() and "Equipped" or (isHoldingFruit() and "Holding Fruit" or "Not Equipped")
 			StatusParagraph:Set({
 				Title = "Farm Status",
-				Content = string.format("Status: %s | Tool: %s | Fruits: %d | Choc Trees: %d",
-					State.StatusText, equippedStr, State.FruitsCollectedSession, State.ChocolateTreesChopped)
+				Content = string.format("Detected: %s | Status: %s | Tool: %s | Fruits: %d | Choc Trees: %d",
+					State.DetectedText, State.StatusText, equippedStr, State.FruitsCollectedSession, State.ChocolateTreesChopped)
 			})
 		end)
 	end
@@ -1669,6 +1725,7 @@ local function restoreEntireScriptDefaults()
 	State.ReturnToLastPosition = true
 	State.LastPositionCFrame = nil
 	State.StatusText = "Idle"
+	State.DetectedText = "None"
 
 	State.WalkSpeedEnabled = Defaults.WalkSpeedEnabled
 	State.WalkSpeed = Defaults.WalkSpeed
@@ -1832,18 +1889,48 @@ RunService.RenderStepped:Connect(function()
 	end
 end)
 
-local function getActiveConfigsOrdered()
-	local list = {}
-	if State.Config1Enabled then
-		table.insert(list, { cfg = State.Config1, label = "Config 1" })
+local function runConfigCycle(cfg, configName)
+	local didWork = false
+
+	while isAnyFarmEnabled() do
+		if handleHeldFruitReturnIfNeeded() then
+			didWork = true
+			continue
+		end
+
+		local fruitItem = findPriorityFruitForConfig(cfg)
+		if fruitItem then
+			State.DetectedText = string.format("[%s] Fruit: %s", configName, fruitItem.Name)
+			local picked = collectOneFruitForConfig(cfg, configName)
+			if picked then
+				didWork = true
+				continue
+			end
+		end
+
+		strictlyUnholdFruitBeforeAxe()
+		ensureAxeEquipped()
+
+		local treeModel, mutName, zoneNum = findNextTreeForConfig(cfg)
+		if treeModel then
+			State.DetectedText = string.format("[%s] Z%d %s [%s]", configName, zoneNum or 0, treeModel.Name, mutName)
+			chopSingleTreeForConfig(cfg, configName, treeModel, mutName, zoneNum)
+
+			local collectedAfterChop = collectOneFruitForConfig(cfg, configName)
+			if not collectedAfterChop and State.ReturnToLastPosition then
+				returnToLastPosition()
+			end
+			didWork = true
+			continue
+		end
+
+		break
 	end
-	if State.Config2Enabled then
-		table.insert(list, { cfg = State.Config2, label = "Config 2" })
-	end
-	return list
+
+	return didWork
 end
 
--- Main Auto Farm Loop
+-- Main Priority Auto Farm Loop (Steps 1-9)
 task.spawn(function()
 	local idleSinceClock = nil
 
@@ -1854,44 +1941,47 @@ task.spawn(function()
 				continue
 			end
 
-			local activeList = getActiveConfigsOrdered()
-			local handledAction = false
+			local cycleWorked = false
 
-			for _, entry in ipairs(activeList) do
-				if not isAnyFarmEnabled() then break end
-				State.ActiveConfigLabel = entry.label
-
-				local pickedFruit = collectOneFruitForConfig(entry.cfg, entry.label)
-				if pickedFruit then
-					idleSinceClock = nil
-					handledAction = true
-					break
+			-- Steps 1-3: Config 1 fruits & trees repeatedly until none detected
+			if State.Config1Enabled then
+				State.ActiveConfigLabel = "Config 1"
+				if runConfigCycle(State.Config1, "Config 1") then
+					cycleWorked = true
 				end
+			end
 
-				strictlyUnholdFruitBeforeAxe()
-				ensureAxeEquipped()
+			-- Steps 4-6: Config 2 fruits & trees repeatedly until none detected
+			if not cycleWorked and State.Config2Enabled then
+				State.ActiveConfigLabel = "Config 2"
+				if runConfigCycle(State.Config2, "Config 2") then
+					cycleWorked = true
+				end
+			end
 
-				local treeModel, mutName, zoneNum = findNextTreeForConfig(entry.cfg)
-				if treeModel then
-					idleSinceClock = nil
-					chopSingleTreeForConfig(entry.cfg, entry.label, treeModel, mutName, zoneNum)
-
-					local collectedAfterChop = collectOneFruitForConfig(entry.cfg, entry.label)
-					if not collectedAfterChop and State.ReturnToLastPosition then
+			-- Step 7: Auto Chop Chocolate Trees (Christmas Event)
+			if not cycleWorked and State.AutoChopChocolate then
+				State.ActiveConfigLabel = "Chocolate"
+				local chocTree, chocMut, chocZone = findNextChocolateTree()
+				if chocTree then
+					State.DetectedText = string.format("[Chocolate] Z%d %s [%s]", chocZone or 0, chocTree.Name, chocMut)
+					strictlyUnholdFruitBeforeAxe()
+					ensureAxeEquipped()
+					chopSingleTreeForConfig(State.Config1, "Chocolate", chocTree, chocMut, chocZone)
+					if State.ReturnToLastPosition then
 						returnToLastPosition()
 					end
-					handledAction = true
-					break
+					cycleWorked = true
 				end
 			end
 
-			if not isAnyFarmEnabled() then
+			-- Steps 8-9: If none detected, wait 3s idle then Auto Train, while keeping detection loop running
+			if cycleWorked then
 				idleSinceClock = nil
-				task.wait(0.2)
-				continue
-			end
+			else
+				State.ActiveConfigLabel = "None"
+				State.DetectedText = "None"
 
-			if not handledAction then
 				if idleSinceClock == nil then
 					idleSinceClock = os.clock()
 				end
@@ -1901,7 +1991,7 @@ task.spawn(function()
 					performAutoTrainStep()
 					task.wait(0.25)
 				else
-					State.StatusText = string.format("Idle (%.1fs / %.1fs) - No matching fruits or trees",
+					State.StatusText = string.format("Idle (%.1fs / %.1fs) - Scanning all zones...",
 						math.min(idleElapsed, IDLE_TRAIN_DELAY), IDLE_TRAIN_DELAY)
 					task.wait(0.25)
 				end
@@ -1909,6 +1999,7 @@ task.spawn(function()
 		else
 			idleSinceClock = nil
 			State.ActiveConfigLabel = "None"
+			State.DetectedText = "None"
 			State.StatusText = "Stopped"
 			task.wait(0.25)
 		end
@@ -1930,7 +2021,7 @@ if State.PlayerESPEnabled then
 end
 
 Rayfield:Notify({
-	Title = "Chop & Grow | Auto Farm v2.1",
-	Content = "4 tabs ready: Auto Farm, Config 1, Config 2, and Player.",
+	Title = "Chop & Grow | Auto Farm v2.2",
+	Content = "Priority flow & live detection status active.",
 	Duration = 4
 })

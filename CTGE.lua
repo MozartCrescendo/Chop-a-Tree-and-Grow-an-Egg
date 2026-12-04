@@ -1,5 +1,5 @@
--- Draft 5: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
--- Updates: Added Player Tab (WalkSpeed, JumpPower, Infinite Jump, NoClip, MaxZoom, Instant ProximityPrompt, Anti-AFK, Player ESP, Respawn Character, Restore Defaults for Whole Script)
+-- Draft 6: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
+-- Updates: Reliable Far-Zone/Safe-Zone Teleports, Safe Return When Holding Fruit, Unequip Held Fruit Before Axe Equip
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -18,16 +18,16 @@ local Camera = Workspace.CurrentCamera
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
 
 local CONFIG_FOLDER = "MozartCrescendo_ChopGrow"
-local STATE_FILE = CONFIG_FOLDER .. "/Draft5_State.json"
+local STATE_FILE = CONFIG_FOLDER .. "/Draft6_State.json"
 
 local Window = Rayfield:CreateWindow({
-	Name = "Chop & Grow | Auto Farm (Draft 5)",
+	Name = "Chop & Grow | Auto Farm (Draft 6)",
 	LoadingTitle = "Chop a Tree and Grow an Egg",
-	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v0.5",
+	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v0.6",
 	ConfigurationSaving = {
 		Enabled = true,
 		FolderName = CONFIG_FOLDER,
-		FileName = "Draft5_Config"
+		FileName = "Draft6_Config"
 	},
 	KeySystem = false
 })
@@ -74,6 +74,12 @@ local MUTATIONS = {
 	"Giant",
 }
 
+local NON_FRUIT_TOOLS = {
+	Axe = true,
+	Bat = true,
+	Trap = true,
+}
+
 local FIXED_HIT_DELAY = 0.01
 
 local OriginalWorldValues = {
@@ -86,7 +92,7 @@ local Defaults = {
 	-- Auto Farm Defaults
 	Enabled = false,
 	SelectedZones = {"All Zones"},
-	MutationMode = "Any Tree", -- "Any Tree", "Mutated Only", "Selected Mutations"
+	MutationMode = "Any Tree",
 	SelectedMutations = {},
 	MinGiantPercent = 0,
 	AutoChopChocolate = false,
@@ -172,7 +178,6 @@ local function saveStateToDisk()
 	ensureFolderExists()
 
 	local payload = {
-		-- Auto Farm
 		Enabled = State.Enabled,
 		SelectedZones = State.SelectedZones,
 		MutationMode = State.MutationMode,
@@ -183,7 +188,6 @@ local function saveStateToDisk()
 		ReturnToLastPosition = State.ReturnToLastPosition,
 		SafeCFrame = serializeCFrame(State.SafeCFrame),
 
-		-- Player Tab
 		WalkSpeedEnabled = State.WalkSpeedEnabled,
 		WalkSpeed = State.WalkSpeed,
 		JumpPowerEnabled = State.JumpPowerEnabled,
@@ -215,7 +219,6 @@ local function loadStateFromDisk()
 	end)
 	if not okDecode or type(data) ~= "table" then return end
 
-	-- Auto Farm
 	if type(data.Enabled) == "boolean" then State.Enabled = data.Enabled end
 	if type(data.SelectedZones) == "table" then State.SelectedZones = data.SelectedZones end
 	if type(data.MutationMode) == "string" then State.MutationMode = data.MutationMode end
@@ -232,7 +235,6 @@ local function loadStateFromDisk()
 		State.SafeCFrame = loadedCF
 	end
 
-	-- Player Tab
 	if type(data.WalkSpeedEnabled) == "boolean" then State.WalkSpeedEnabled = data.WalkSpeedEnabled end
 	if type(data.WalkSpeed) == "number" then State.WalkSpeed = math.clamp(data.WalkSpeed, 16, 250) end
 	if type(data.JumpPowerEnabled) == "boolean" then State.JumpPowerEnabled = data.JumpPowerEnabled end
@@ -268,7 +270,7 @@ local function getGroundFruitsFolder()
 	return Workspace:FindFirstChild("GroundFruits")
 end
 
--- Character & Tool Helpers
+-- Character, Fruit Tool & Axe Helpers
 local function getCharacter()
 	return LocalPlayer.Character
 end
@@ -282,6 +284,56 @@ local function getRootPart()
 	local char = getCharacter()
 	if not char then return nil end
 	return char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
+end
+
+local function getHeldFruitTool()
+	local char = getCharacter()
+	if not char then return nil end
+	for _, item in ipairs(char:GetChildren()) do
+		if item:IsA("Tool") and not NON_FRUIT_TOOLS[item.Name] then
+			return item
+		end
+	end
+	return nil
+end
+
+local function isHoldingFruit()
+	return getHeldFruitTool() ~= nil
+end
+
+local function unequipHeldFruit()
+	local char = getCharacter()
+	local hum = getHumanoid()
+	local backpack = LocalPlayer:FindFirstChild("Backpack")
+
+	local heldFruit = getHeldFruitTool()
+	if not heldFruit then
+		return true
+	end
+
+	pcall(function()
+		if hum then
+			hum:UnequipTools()
+		end
+		if heldFruit.Parent == char and backpack then
+			heldFruit.Parent = backpack
+		end
+	end)
+
+	local deadline = os.clock() + 0.5
+	while getHeldFruitTool() ~= nil and os.clock() < deadline do
+		pcall(function()
+			if hum then
+				hum:UnequipTools()
+			end
+			if heldFruit.Parent == char and backpack then
+				heldFruit.Parent = backpack
+			end
+		end)
+		task.wait(0.03)
+	end
+
+	return getHeldFruitTool() == nil
 end
 
 local function isAxeEquipped()
@@ -301,6 +353,11 @@ local function ensureAxeEquipped()
 		return true
 	end
 
+	-- Always unequip/unhold any stolen fruit first before equipping the Axe
+	if isHoldingFruit() then
+		unequipHeldFruit()
+	end
+
 	local humanoid = getHumanoid()
 	local backpack = LocalPlayer:FindFirstChild("Backpack")
 	if not humanoid or not backpack then return false end
@@ -315,15 +372,40 @@ local function ensureAxeEquipped()
 	return isAxeEquipped()
 end
 
--- Movement, Last Position & Safe Zone Helpers
-local function teleportToCFrame(cf)
+-- Movement, Last Position & Safe Zone Helpers (Stabilized for Far Zones & Held Fruits)
+local function reliableTeleport(cf)
 	local root = getRootPart()
-	if not root or not cf then return end
-	pcall(function()
-		root.AssemblyLinearVelocity = Vector3.zero
-		root.AssemblyAngularVelocity = Vector3.zero
-		root.CFrame = cf + Vector3.new(0, 3, 0)
-	end)
+	local hum = getHumanoid()
+	if not root or not cf then return false end
+
+	local destination = cf + Vector3.new(0, 3.5, 0)
+
+	for attempt = 1, 3 do
+		pcall(function()
+			if hum and hum.SeatPart then
+				hum.Sit = false
+			end
+			if hum and hum.PlatformStand and not State.WalkSpeedEnabled then
+				hum.PlatformStand = false
+			end
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			root.CFrame = destination
+		end)
+
+		task.wait(0.04)
+
+		root = getRootPart()
+		if root and (root.Position - destination.Position).Magnitude <= 12 then
+			pcall(function()
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.AssemblyAngularVelocity = Vector3.zero
+			end)
+			return true
+		end
+	end
+
+	return false
 end
 
 local function getDefaultSafeCFrame()
@@ -344,12 +426,15 @@ local function getDefaultSafeCFrame()
 	return root and root.CFrame or nil
 end
 
-local function returnToSafeZone()
+local function returnToSafeZone(unequipAfterArrival)
 	local safeCF = getDefaultSafeCFrame()
 	if safeCF then
 		State.StatusText = "Returning to Safe Zone..."
-		teleportToCFrame(safeCF)
+		reliableTeleport(safeCF)
 		task.wait(0.2)
+		if unequipAfterArrival then
+			unequipHeldFruit()
+		end
 	end
 end
 
@@ -359,7 +444,7 @@ local function captureLastPositionIfNeeded()
 	if not root then return end
 
 	local safeCF = getDefaultSafeCFrame()
-	if safeCF and (root.Position - safeCF.Position).Magnitude < 12 then
+	if safeCF and (root.Position - safeCF.Position).Magnitude < 14 then
 		return
 	end
 	State.LastPositionCFrame = root.CFrame
@@ -370,7 +455,7 @@ local function returnToLastPosition()
 		return false
 	end
 	State.StatusText = "Returning to Last Position..."
-	teleportToCFrame(State.LastPositionCFrame)
+	reliableTeleport(State.LastPositionCFrame)
 	task.wait(0.2)
 	return true
 end
@@ -540,8 +625,8 @@ local function findNextTree()
 					if treeModel:IsA("Model") and isTreeChopable(treeModel) then
 						local mutName = extractMutationFromInstance(treeModel)
 						if canChopTree(treeModel, mutName) then
-                            local tCF = getTreePivotCFrame(treeModel)
-                            local dist = (root and tCF) and (root.Position - tCF.Position).Magnitude or (zNum * 100)
+							local tCF = getTreePivotCFrame(treeModel)
+							local dist = (root and tCF) and (root.Position - tCF.Position).Magnitude or (zNum * 100)
 							if dist < bestDist then
 								bestDist = dist
 								bestTree = treeModel
@@ -643,7 +728,21 @@ local function findPriorityFruit()
 	return bestFruit, bestPrompt
 end
 
+-- If already holding a fruit and ReturnToSafeAfterFruit is enabled, return to Safe Zone and unhold it
+local function handleHeldFruitReturnIfNeeded()
+	if State.ReturnToSafeAfterFruit and isHoldingFruit() then
+		captureLastPositionIfNeeded()
+		returnToSafeZone(true)
+		return true
+	end
+	return false
+end
+
 local function collectOneFruit()
+	if handleHeldFruitReturnIfNeeded() then
+		return true
+	end
+
 	local fruitItem, prompt = findPriorityFruit()
 	if not fruitItem then
 		return false
@@ -656,11 +755,11 @@ local function collectOneFruit()
 	captureLastPositionIfNeeded()
 
 	State.StatusText = "Picking up fruit: " .. fruitItem.Name
-	teleportToCFrame(fCF)
+	reliableTeleport(fCF)
 
 	local deadline = os.clock() + 3.0
-	while fruitItem.Parent and (not gf or fruitItem.Parent == gf) and os.clock() < deadline and State.Enabled do
-		teleportToCFrame(fCF)
+	while fruitItem.Parent and (not gf or fruitItem.Parent == gf) and not isHoldingFruit() and os.clock() < deadline and State.Enabled do
+		reliableTeleport(fCF)
 		if not prompt or not prompt.Parent then
 			prompt = findFruitPrompt(fruitItem)
 		end
@@ -670,11 +769,13 @@ local function collectOneFruit()
 		task.wait(0.08)
 	end
 
-	local picked = (fruitItem.Parent == nil) or (gf and fruitItem.Parent ~= gf)
-	if picked then
+	local removedFromGround = (fruitItem.Parent == nil) or (gf and fruitItem.Parent ~= gf)
+	local nowHolding = isHoldingFruit()
+
+	if removedFromGround or nowHolding then
 		State.FruitsCollectedSession += 1
 		if State.ReturnToSafeAfterFruit then
-			returnToSafeZone()
+			returnToSafeZone(true)
 		elseif State.ReturnToLastPosition then
 			returnToLastPosition()
 		end
@@ -693,10 +794,13 @@ local function chopSingleTree(treeModel, mutName, zoneNum)
 	end
 
 	captureLastPositionIfNeeded()
+	unequipHeldFruit()
+	ensureAxeEquipped()
 
 	local tCF = getTreePivotCFrame(treeModel)
 	if tCF then
-		teleportToCFrame(tCF * CFrame.new(0, 0, 5))
+		State.StatusText = string.format("Teleporting to Z%d %s...", zoneNum or 0, treeModel.Name)
+		reliableTeleport(tCF * CFrame.new(0, 0, 5))
 	end
 
 	local startTime = os.clock()
@@ -709,7 +813,7 @@ local function chopSingleTree(treeModel, mutName, zoneNum)
 		if currentCF then
 			local root = getRootPart()
 			if root and (root.Position - currentCF.Position).Magnitude > 14 then
-				teleportToCFrame(currentCF * CFrame.new(0, 0, 5))
+				reliableTeleport(currentCF * CFrame.new(0, 0, 5))
 			end
 		end
 
@@ -845,7 +949,6 @@ local function respawnCharacter()
 	end
 end
 
--- Helper to register UI controls for clean Restore Defaults syncing
 local function registerControl(defaultValue, element, setterFn)
 	table.insert(UIControls, {
 		Default = defaultValue,
@@ -863,10 +966,10 @@ local StatusParagraph = FarmTab:CreateParagraph({
 task.spawn(function()
 	while task.wait(0.25) do
 		pcall(function()
-			local equippedStr = isAxeEquipped() and "Equipped" or "Not Equipped"
+			local equippedStr = isAxeEquipped() and "Equipped" or (isHoldingFruit() and "Holding Fruit" or "Not Equipped")
 			StatusParagraph:Set({
 				Title = "Farm Status (0.01s Chop | Max 1 Fruit)",
-				Content = string.format("Status: %s | Axe: %s | Fruits: %d | Choc Trees: %d",
+				Content = string.format("Status: %s | Tool: %s | Fruits: %d | Choc Trees: %d",
 					State.StatusText, equippedStr, State.FruitsCollectedSession, State.ChocolateTreesChopped)
 			})
 		end)
@@ -882,8 +985,10 @@ local AutoFarmToggle = FarmTab:CreateToggle({
 	Callback = function(Value)
 		State.Enabled = Value
 		if Value then
-			captureLastPositionIfNeeded()
-			ensureAxeEquipped()
+			if not handleHeldFruitReturnIfNeeded() then
+				captureLastPositionIfNeeded()
+				ensureAxeEquipped()
+			end
 		else
 			State.StatusText = "Stopped"
 		end
@@ -1016,7 +1121,7 @@ FarmTab:CreateButton({
 FarmTab:CreateButton({
 	Name = "Teleport to Safe Zone Now",
 	Callback = function()
-		returnToSafeZone()
+		returnToSafeZone(true)
 	end,
 })
 
@@ -1225,7 +1330,6 @@ PlayerTab:CreateButton({
 local function restoreEntireScriptDefaults()
 	isHydratingUI = true
 
-	-- Reset Auto Farm state
 	State.Enabled = Defaults.Enabled
 	State.SelectedZones = {"All Zones"}
 	State.MutationMode = Defaults.MutationMode
@@ -1237,7 +1341,6 @@ local function restoreEntireScriptDefaults()
 	State.LastPositionCFrame = nil
 	State.StatusText = "Idle"
 
-	-- Reset Player state
 	State.WalkSpeedEnabled = Defaults.WalkSpeedEnabled
 	State.WalkSpeed = Defaults.WalkSpeed
 	State.JumpPowerEnabled = Defaults.JumpPowerEnabled
@@ -1250,7 +1353,6 @@ local function restoreEntireScriptDefaults()
 	State.AntiAFKEnabled = Defaults.AntiAFKEnabled
 	State.PlayerESPEnabled = Defaults.PlayerESPEnabled
 
-	-- Sync all UI elements back to defaults
 	for _, control in ipairs(UIControls) do
 		if control and type(control.Set) == "function" then
 			pcall(function()
@@ -1261,7 +1363,6 @@ local function restoreEntireScriptDefaults()
 
 	isHydratingUI = false
 
-	-- Restore world/character/ESP/prompt defaults
 	clearESP()
 	restorePromptDurations()
 	restoreCharacterCollision()
@@ -1396,6 +1497,10 @@ end)
 task.spawn(function()
 	while true do
 		if State.Enabled then
+			if handleHeldFruitReturnIfNeeded() then
+				continue
+			end
+
 			ensureAxeEquipped()
 
 			local pickedFruit = collectOneFruit()
@@ -1428,8 +1533,10 @@ task.spawn(function()
 end)
 
 if State.Enabled then
-	captureLastPositionIfNeeded()
-	ensureAxeEquipped()
+	if not handleHeldFruitReturnIfNeeded() then
+		captureLastPositionIfNeeded()
+		ensureAxeEquipped()
+	end
 end
 if State.InstantPromptEnabled then
 	patchAllPrompts()
@@ -1439,7 +1546,7 @@ if State.PlayerESPEnabled then
 end
 
 Rayfield:Notify({
-	Title = "Draft 5 Loaded",
-	Content = "Auto Farm & Player tabs ready.",
+	Title = "Draft 6 Loaded",
+	Content = "Stabilized teleports, held-fruit safe return & axe equip fix active.",
 	Duration = 4
 })

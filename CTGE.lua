@@ -1,5 +1,5 @@
--- Draft 7: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
--- Updates: Safe Zone Teleport to CFrame(currentX, currentY, 200) + Z=200 Safe Detection
+-- v1.8 (Draft 8): Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
+-- Updates: Cleaned Rayfield UI labels, v1.X versioning title, permanent Return to Safe Zone (Z=200) & Return to Last Position
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -18,16 +18,16 @@ local Camera = Workspace.CurrentCamera
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
 
 local CONFIG_FOLDER = "MozartCrescendo_ChopGrow"
-local STATE_FILE = CONFIG_FOLDER .. "/Draft7_State.json"
+local STATE_FILE = CONFIG_FOLDER .. "/v1_8_State.json"
 
 local Window = Rayfield:CreateWindow({
-	Name = "Chop & Grow | Auto Farm (Draft 7)",
+	Name = "Chop & Grow | Auto Farm v1.8",
 	LoadingTitle = "Chop a Tree and Grow an Egg",
-	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v0.7",
+	LoadingSubtitle = "Auto Chop, Fruit Collector & Player v1.8",
 	ConfigurationSaving = {
 		Enabled = true,
 		FolderName = CONFIG_FOLDER,
-		FileName = "Draft7_Config"
+		FileName = "v1_8_Config"
 	},
 	KeySystem = false
 })
@@ -97,7 +97,7 @@ local Defaults = {
 	SelectedMutations = {},
 	MinGiantPercent = 0,
 	AutoChopChocolate = false,
-	ReturnToSafeAfterFruit = false,
+	ReturnToSafeAfterFruit = true,
 	ReturnToLastPosition = true,
 
 	-- Player Tab Defaults (All Off by Default)
@@ -116,15 +116,15 @@ local Defaults = {
 
 -- Runtime State
 local State = {
-	-- Auto Farm State
+	-- Auto Farm State (Permanent return to Safe Zone Z=200 & Last Position)
 	Enabled = Defaults.Enabled,
 	SelectedZones = {"All Zones"},
 	MutationMode = Defaults.MutationMode,
 	SelectedMutations = {},
 	MinGiantPercent = Defaults.MinGiantPercent,
 	AutoChopChocolate = Defaults.AutoChopChocolate,
-	ReturnToSafeAfterFruit = Defaults.ReturnToSafeAfterFruit,
-	ReturnToLastPosition = Defaults.ReturnToLastPosition,
+	ReturnToSafeAfterFruit = true,
+	ReturnToLastPosition = true,
 	LastPositionCFrame = nil,
 	FruitsCollectedSession = 0,
 	ChocolateTreesChopped = 0,
@@ -185,8 +185,8 @@ local function saveStateToDisk()
 		SelectedMutations = State.SelectedMutations,
 		MinGiantPercent = State.MinGiantPercent,
 		AutoChopChocolate = State.AutoChopChocolate,
-		ReturnToSafeAfterFruit = State.ReturnToSafeAfterFruit,
-		ReturnToLastPosition = State.ReturnToLastPosition,
+		ReturnToSafeAfterFruit = true,
+		ReturnToLastPosition = true,
 		SafeCFrame = serializeCFrame(State.SafeCFrame),
 
 		WalkSpeedEnabled = State.WalkSpeedEnabled,
@@ -228,8 +228,10 @@ local function loadStateFromDisk()
 		State.MinGiantPercent = math.clamp(data.MinGiantPercent, 0, 1000)
 	end
 	if type(data.AutoChopChocolate) == "boolean" then State.AutoChopChocolate = data.AutoChopChocolate end
-	if type(data.ReturnToSafeAfterFruit) == "boolean" then State.ReturnToSafeAfterFruit = data.ReturnToSafeAfterFruit end
-	if type(data.ReturnToLastPosition) == "boolean" then State.ReturnToLastPosition = data.ReturnToLastPosition end
+
+	-- Permanently enabled in v1.8
+	State.ReturnToSafeAfterFruit = true
+	State.ReturnToLastPosition = true
 
 	local loadedCF = deserializeCFrame(data.SafeCFrame)
 	if loadedCF then
@@ -409,7 +411,6 @@ local function reliableTeleport(cf, yOffset)
 	return false
 end
 
--- Safe Zone is CFrame(currentX, currentY, 200) preserving current X, Y and yaw rotation
 local function getSafeZoneCFrame()
 	local root = getRootPart()
 	if root then
@@ -427,9 +428,6 @@ local function isInSafeZone(root)
 	root = root or getRootPart()
 	if not root then return false end
 	if math.abs(root.Position.Z - SAFE_ZONE_Z) <= 15 then
-		return true
-	end
-	if State.SafeCFrame and (root.Position - State.SafeCFrame.Position).Magnitude < 14 then
 		return true
 	end
 	return false
@@ -1007,7 +1005,7 @@ registerControl(Defaults.Enabled, AutoFarmToggle, function(self, v)
 end)
 
 local ChocolateToggle = FarmTab:CreateToggle({
-	Name = "Auto Chop Chocolate Trees (Event Currency)",
+	Name = "Auto Chop Chocolate Trees",
 	CurrentValue = State.AutoChopChocolate,
 	Flag = "AutoChopChocolateToggle",
 	Callback = function(Value)
@@ -1020,7 +1018,7 @@ registerControl(Defaults.AutoChopChocolate, ChocolateToggle, function(self, v)
 end)
 
 local ZoneDropdown = FarmTab:CreateDropdown({
-	Name = "Target Zones (Multi-Select)",
+	Name = "Whitelist Zones",
 	Options = ZONE_OPTIONS,
 	CurrentOption = State.SelectedZones,
 	MultipleOptions = true,
@@ -1035,7 +1033,7 @@ registerControl(Defaults.SelectedZones, ZoneDropdown, function(self, v)
 end)
 
 local MutModeDropdown = FarmTab:CreateDropdown({
-	Name = "Fruit / Tree Mutation Filter Mode",
+	Name = "Filter Mode",
 	Options = {"Any Tree", "Mutated Only", "Selected Mutations"},
 	CurrentOption = {State.MutationMode},
 	MultipleOptions = false,
@@ -1050,7 +1048,7 @@ registerControl({Defaults.MutationMode}, MutModeDropdown, function(self, v)
 end)
 
 local TargetMutsDropdown = FarmTab:CreateDropdown({
-	Name = "Whitelisted Mutations (14 + Giant)",
+	Name = "Whitelist Mutations",
 	Options = MUTATIONS,
 	CurrentOption = State.SelectedMutations,
 	MultipleOptions = true,
@@ -1082,39 +1080,6 @@ local GiantPctInput = FarmTab:CreateInput({
 registerControl(tostring(Defaults.MinGiantPercent), GiantPctInput, function(self, v)
 	if self.Element and self.Element.Set then self.Element:Set(v) end
 end)
-
-local ReturnLastPosToggle = FarmTab:CreateToggle({
-	Name = "Return to Last Position After Round/Fruit",
-	CurrentValue = State.ReturnToLastPosition,
-	Flag = "ReturnLastPosToggle",
-	Callback = function(Value)
-		State.ReturnToLastPosition = Value
-		saveStateToDisk()
-	end,
-})
-registerControl(Defaults.ReturnToLastPosition, ReturnLastPosToggle, function(self, v)
-	if self.Element and self.Element.Set then self.Element:Set(v) end
-end)
-
-local ReturnSafeToggle = FarmTab:CreateToggle({
-	Name = "Return to Safe Zone (Z=200) After 1 Fruit",
-	CurrentValue = State.ReturnToSafeAfterFruit,
-	Flag = "ReturnAfterFruitToggle",
-	Callback = function(Value)
-		State.ReturnToSafeAfterFruit = Value
-		saveStateToDisk()
-	end,
-})
-registerControl(Defaults.ReturnToSafeAfterFruit, ReturnSafeToggle, function(self, v)
-	if self.Element and self.Element.Set then self.Element:Set(v) end
-end)
-
-FarmTab:CreateButton({
-	Name = "Teleport to Safe Zone (X, Y, 200) Now",
-	Callback = function()
-		returnToSafeZone(true)
-	end,
-})
 
 -- Player Tab UI (All Features Off by Default)
 PlayerTab:CreateSection("Movement & Physics")
@@ -1327,8 +1292,8 @@ local function restoreEntireScriptDefaults()
 	State.SelectedMutations = {}
 	State.MinGiantPercent = Defaults.MinGiantPercent
 	State.AutoChopChocolate = Defaults.AutoChopChocolate
-	State.ReturnToSafeAfterFruit = Defaults.ReturnToSafeAfterFruit
-	State.ReturnToLastPosition = Defaults.ReturnToLastPosition
+	State.ReturnToSafeAfterFruit = true
+	State.ReturnToLastPosition = true
 	State.LastPositionCFrame = nil
 	State.StatusText = "Idle"
 
@@ -1537,7 +1502,7 @@ if State.PlayerESPEnabled then
 end
 
 Rayfield:Notify({
-	Title = "Draft 7 Loaded",
-	Content = "Safe Zone (X, Y, 200) teleport & all modules ready.",
+	Title = "Chop & Grow | Auto Farm v1.8",
+	Content = "UI cleaned, permanent safe/last-pos return active.",
 	Duration = 4
 })

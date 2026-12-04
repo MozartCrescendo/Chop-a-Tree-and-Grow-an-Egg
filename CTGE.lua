@@ -1,10 +1,9 @@
--- Draft 1: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
--- Focus: Auto Chop Trees, Mutation Filter, Auto Pickup Fruits, Return to Safe Zone
+-- Draft 2: Chop a Tree and Grow an Egg (PlaceId: 86473586185495)
+-- Focus: Fruit-First Priority, Smart Axe Equip, 0.01s Chop Loop, 1-Fruit Max + Return to Safe Zone
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
-local RunService = game:GetService("RunService")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -12,20 +11,20 @@ local LocalPlayer = Players.LocalPlayer
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
 
 local Window = Rayfield:CreateWindow({
-    Name = "Chop & Grow | Auto Farm (Draft 1)",
+    Name = "Chop & Grow | Auto Farm (Draft 2)",
     LoadingTitle = "Chop a Tree and Grow an Egg",
-    LoadingSubtitle = "Auto Chop & Fruit Collector v0.1",
+    LoadingSubtitle = "Auto Chop & Fruit Collector v0.2",
     ConfigurationSaving = {
         Enabled = true,
         FolderName = "MozartCrescendo_ChopGrow",
-        FileName = "Draft1_Config"
+        FileName = "Draft2_Config"
     },
     KeySystem = false
 })
 
 local FarmTab = Window:CreateTab("Auto Farm", 4483362458)
 
--- Game Data (from recon)
+-- Game Data
 local ZONES = {
     "All Zones",
     "Zone 1 - Apple Orchard",
@@ -64,8 +63,7 @@ local MUTATIONS = {
     "Giant",
 }
 
-local ANY_MUTATION_TAG = "__ANY__"
-local MUTATED_ONLY_TAG = "__MUTATED_ONLY__"
+local FIXED_HIT_DELAY = 0.01
 
 -- Runtime State
 local State = {
@@ -73,11 +71,8 @@ local State = {
     SelectedZone = "All Zones",
     MutationMode = "Any Tree", -- "Any Tree", "Mutated Only", "Selected Mutations"
     SelectedMutations = {},
-    HitDelay = 0.35, -- Matches TreeCfg.HitCooldown = 0.35
-    ReturnMode = "Every Fruit", -- "Off", "Every Fruit", "After X Fruits", "On Target Mutation"
-    FruitsBeforeReturn = 5,
+    ReturnToSafeAfterFruit = true, -- Max 1 fruit per run, then return to safe zone
     FruitsCollectedSession = 0,
-    FruitsSinceReturn = 0,
     SafeCFrame = nil,
     StatusText = "Idle",
 }
@@ -102,13 +97,54 @@ local function getGroundFruitsFolder()
     return Workspace:FindFirstChild("GroundFruits")
 end
 
--- Character & Movement Helpers
+-- Character & Tool Helpers
+local function getCharacter()
+    return LocalPlayer.Character
+end
+
+local function getHumanoid()
+    local char = getCharacter()
+    return char and char:FindFirstChildWhichIsA("Humanoid") or nil
+end
+
 local function getRootPart()
-    local char = LocalPlayer.Character
+    local char = getCharacter()
     if not char then return nil end
     return char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
 end
 
+local function isAxeEquipped()
+    local char = getCharacter()
+    if not char then return false end
+    for _, item in ipairs(char:GetChildren()) do
+        if item:IsA("Tool") and item.Name == "Axe" then
+            return true
+        end
+    end
+    return false
+end
+
+local function ensureAxeEquipped()
+    if not State.Enabled then return false end
+    if isAxeEquipped() then
+        return true
+    end
+
+    local humanoid = getHumanoid()
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    if not humanoid or not backpack then return false end
+
+    local axeTool = backpack:FindFirstChild("Axe")
+    if axeTool and axeTool:IsA("Tool") then
+        pcall(function()
+            humanoid:EquipTool(axeTool)
+        end)
+    end
+
+    return isAxeEquipped()
+end
+
+-- Movement & Safe Zone Helpers
 local function teleportToCFrame(cf)
     local root = getRootPart()
     if not root or not cf then return end
@@ -142,48 +178,47 @@ local function returnToSafeZone()
     if safeCF then
         State.StatusText = "Returning to Safe Zone..."
         teleportToCFrame(safeCF)
-        State.FruitsSinceReturn = 0
         task.wait(0.25)
     end
 end
 
--- Tree & Mutation Helpers
+-- Mutation & Target Helpers
 local function getZoneNumberFromSelection(sel)
     if not sel or sel == "All Zones" then return nil end
     local numStr = sel:match("^Zone%s+(%d+)")
     return numStr and tonumber(numStr) or nil
 end
 
-local function getTreeMutation(treeModel)
-    local mut = treeModel:GetAttribute("Mutation")
+local function extractMutationFromInstance(inst)
+    if not inst then return "Normal" end
+    local mut = inst:GetAttribute("Mutation")
     if type(mut) == "string" and mut ~= "" and mut ~= "Normal" then
         return mut
     end
-    local giant = treeModel:GetAttribute("Giant")
+    local giant = inst:GetAttribute("Giant")
     if giant == true or (type(giant) == "number" and giant > 0) then
         return "Giant"
     end
     return "Normal"
 end
 
-local function matchesMutationFilter(treeModel)
-    local mut = getTreeMutation(treeModel)
+local function matchesMutationName(mutName)
     if State.MutationMode == "Any Tree" then
-        return true, mut
+        return true
     elseif State.MutationMode == "Mutated Only" then
-        return mut ~= "Normal", mut
+        return mutName ~= "Normal"
     elseif State.MutationMode == "Selected Mutations" then
         if #State.SelectedMutations == 0 then
-            return true, mut
+            return true
         end
         for _, wanted in ipairs(State.SelectedMutations) do
-            if mut == wanted then
-                return true, mut
+            if mutName == wanted then
+                return true
             end
         end
-        return false, mut
+        return false
     end
-    return true, mut
+    return true
 end
 
 local function isTreeChopable(treeModel)
@@ -223,8 +258,8 @@ local function findNextTree()
             if treesFolder then
                 for _, treeModel in ipairs(treesFolder:GetChildren()) do
                     if treeModel:IsA("Model") and isTreeChopable(treeModel) then
-                        local okMut, mutName = matchesMutationFilter(treeModel)
-                        if okMut then
+                        local mutName = extractMutationFromInstance(treeModel)
+                        if matchesMutationName(mutName) then
                             local tCF = getTreePivotCFrame(treeModel)
                             local dist = (root and tCF) and (root.Position - tCF.Position).Magnitude or zNum * 100
                             if dist < bestDist then
@@ -242,7 +277,7 @@ local function findNextTree()
     return bestTree, bestMut
 end
 
--- Fruit Pickup Helpers
+-- Fruit Pickup Helpers (Max 1 Fruit per Cycle)
 local function findFruitPrompt(fruitInst)
     for _, desc in ipairs(fruitInst:GetDescendants()) do
         if desc:IsA("ProximityPrompt") then
@@ -279,36 +314,80 @@ local function triggerPromptSafe(prompt)
     return false
 end
 
-local function collectNearbyFruits()
+local function findPriorityFruit()
     local gf = getGroundFruitsFolder()
-    if not gf then return 0 end
+    if not gf then return nil, nil end
 
-    local collectedCount = 0
+    local root = getRootPart()
+    local bestFruit, bestDist, bestPrompt = nil, math.huge, nil
+
     for _, fruitItem in ipairs(gf:GetChildren()) do
-        if not State.Enabled then break end
         if fruitItem and fruitItem.Parent then
-            local prompt = findFruitPrompt(fruitItem)
-            local fCF = getFruitPosition(fruitItem, prompt)
-            if fCF then
-                State.StatusText = "Collecting fruit: " .. fruitItem.Name
-                teleportToCFrame(fCF)
-                local deadline = os.clock() + 2.5
-                while fruitItem.Parent == gf and os.clock() < deadline and State.Enabled do
-                    teleportToCFrame(fCF)
-                    if prompt then
-                        triggerPromptSafe(prompt)
+            -- Ground fruit may carry a Mutation/Giant attribute, or fall back to Any when none is set
+            local rawMut = fruitItem:GetAttribute("Mutation")
+            local fruitMut = (type(rawMut) == "string" and rawMut ~= "" and rawMut ~= "Normal")
+                and rawMut
+                or extractMutationFromInstance(fruitItem)
+
+            local allowed = true
+            if rawMut ~= nil and rawMut ~= "" then
+                allowed = matchesMutationName(fruitMut)
+            end
+
+            if allowed then
+                local prompt = findFruitPrompt(fruitItem)
+                local fCF = getFruitPosition(fruitItem, prompt)
+                if fCF then
+                    local dist = root and (root.Position - fCF.Position).Magnitude or 0
+                    if dist < bestDist then
+                        bestDist = dist
+                        bestFruit = fruitItem
+                        bestPrompt = prompt
                     end
-                    task.wait(0.12)
-                end
-                if fruitItem.Parent ~= gf then
-                    collectedCount += 1
-                    State.FruitsCollectedSession += 1
-                    State.FruitsSinceReturn += 1
                 end
             end
         end
     end
-    return collectedCount
+
+    return bestFruit, bestPrompt
+end
+
+-- Picks up at most 1 fruit and returns true if collected
+local function collectOneFruit()
+    local fruitItem, prompt = findPriorityFruit()
+    if not fruitItem then
+        return false
+    end
+
+    local gf = getGroundFruitsFolder()
+    local fCF = getFruitPosition(fruitItem, prompt)
+    if not fCF then return false end
+
+    State.StatusText = "Picking up fruit: " .. fruitItem.Name
+    teleportToCFrame(fCF)
+
+    local deadline = os.clock() + 3.0
+    while fruitItem.Parent and (not gf or fruitItem.Parent == gf) and os.clock() < deadline and State.Enabled do
+        teleportToCFrame(fCF)
+        if not prompt or not prompt.Parent then
+            prompt = findFruitPrompt(fruitItem)
+        end
+        if prompt then
+            triggerPromptSafe(prompt)
+        end
+        task.wait(0.08)
+    end
+
+    local picked = (fruitItem.Parent == nil) or (gf and fruitItem.Parent ~= gf)
+    if picked then
+        State.FruitsCollectedSession += 1
+        if State.ReturnToSafeAfterFruit then
+            returnToSafeZone()
+        end
+        return true
+    end
+
+    return false
 end
 
 -- Chop One Tree Until Depleted or Timeout
@@ -326,9 +405,11 @@ local function chopSingleTree(treeModel, mutName)
     end
 
     local startTime = os.clock()
-    local maxChopDuration = 12 -- Guard against stuck/desynced trees
+    local maxChopDuration = 12
 
     while State.Enabled and isTreeChopable(treeModel) and (os.clock() - startTime) < maxChopDuration do
+        ensureAxeEquipped()
+
         local currentCF = getTreePivotCFrame(treeModel)
         if currentCF then
             local root = getRootPart()
@@ -342,26 +423,23 @@ local function chopSingleTree(treeModel, mutName)
             chopRemote:FireServer(treeModel)
         end)
 
-        task.wait(math.max(State.HitDelay, 0.08))
+        task.wait(FIXED_HIT_DELAY)
     end
 
-    -- Brief pause for fruit drop & prompt spawn
-    task.wait(0.35)
+    task.wait(0.25)
     return true
 end
 
--- Main Automation Loop
+-- Main Loop: Fruit Priority First -> Chop Whitelisted Trees Second -> Max 1 Fruit & Return Safe
 task.spawn(function()
     while true do
         if State.Enabled then
-            -- First check if any dropped fruits are already sitting on the ground
-            local picked = collectNearbyFruits()
-            if picked > 0 then
-                if State.ReturnMode == "Every Fruit" then
-                    returnToSafeZone()
-                elseif State.ReturnMode == "After X Fruits" and State.FruitsSinceReturn >= State.FruitsBeforeReturn then
-                    returnToSafeZone()
-                end
+            ensureAxeEquipped()
+
+            -- Priority 1: Collect available ground fruit first (max 1 per cycle)
+            local pickedFruit = collectOneFruit()
+            if pickedFruit then
+                continue
             end
 
             if not State.Enabled then
@@ -369,26 +447,16 @@ task.spawn(function()
                 continue
             end
 
+            -- Priority 2: No whitelisted ground fruit available -> find and chop a whitelisted tree
             local treeModel, mutName = findNextTree()
             if treeModel then
                 chopSingleTree(treeModel, mutName)
 
-                -- Collect any fruit dropped from that tree
-                local newlyPicked = collectNearbyFruits()
-
-                -- Check return-to-safe-zone conditions
-                if newlyPicked > 0 then
-                    if State.ReturnMode == "Every Fruit" then
-                        returnToSafeZone()
-                    elseif State.ReturnMode == "After X Fruits" and State.FruitsSinceReturn >= State.FruitsBeforeReturn then
-                        returnToSafeZone()
-                    elseif State.ReturnMode == "On Target Mutation" and mutName ~= "Normal" then
-                        returnToSafeZone()
-                    end
-                end
+                -- Immediately check if chopping dropped a fruit so we grab it (max 1) and return safe
+                collectOneFruit()
             else
-                State.StatusText = "No matching standing trees (waiting on refresh)"
-                task.wait(1.5)
+                State.StatusText = "No matching fruits or standing trees"
+                task.wait(1.0)
             end
         else
             State.StatusText = "Idle"
@@ -399,17 +467,18 @@ end)
 
 -- UI Elements
 local StatusParagraph = FarmTab:CreateParagraph({
-    Title = "Farm Status",
+    Title = "Farm Status (0.01s Chop | Max 1 Fruit)",
     Content = "Status: Idle | Session Fruits: 0"
 })
 
 task.spawn(function()
-    while task.wait(0.4) do
+    while task.wait(0.25) do
         pcall(function()
+            local equippedStr = isAxeEquipped() and "Equipped" or "Not Equipped"
             StatusParagraph:Set({
-                Title = "Farm Status",
-                Content = string.format("Status: %s | Session Fruits: %d (Since Safe: %d)",
-                    State.StatusText, State.FruitsCollectedSession, State.FruitsSinceReturn)
+                Title = "Farm Status (0.01s Chop | Max 1 Fruit)",
+                Content = string.format("Status: %s | Axe: %s | Session Fruits: %d",
+                    State.StatusText, equippedStr, State.FruitsCollectedSession)
             })
         end)
     end
@@ -421,7 +490,9 @@ FarmTab:CreateToggle({
     Flag = "AutoChopToggle",
     Callback = function(Value)
         State.Enabled = Value
-        if not Value then
+        if Value then
+            ensureAxeEquipped()
+        else
             State.StatusText = "Stopped"
         end
     end,
@@ -460,38 +531,12 @@ FarmTab:CreateDropdown({
     end,
 })
 
-FarmTab:CreateDropdown({
-    Name = "Return to Safe Zone Mode",
-    Options = {"Every Fruit", "After X Fruits", "On Target Mutation", "Off"},
-    CurrentOption = {"Every Fruit"},
-    MultipleOptions = false,
-    Flag = "ReturnModeDropdown",
-    Callback = function(Option)
-        State.ReturnMode = type(Option) == "table" and Option[1] or Option
-    end,
-})
-
-FarmTab:CreateSlider({
-    Name = "Fruits Before Return (X)",
-    Range = {1, 25},
-    Increment = 1,
-    Suffix = "Fruits",
-    CurrentValue = 5,
-    Flag = "FruitsBeforeReturnSlider",
+FarmTab:CreateToggle({
+    Name = "Return to Safe Zone After 1 Fruit",
+    CurrentValue = true,
+    Flag = "ReturnAfterFruitToggle",
     Callback = function(Value)
-        State.FruitsBeforeReturn = Value
-    end,
-})
-
-FarmTab:CreateSlider({
-    Name = "Chop Interval Delay",
-    Range = {0.10, 1.00},
-    Increment = 0.05,
-    Suffix = "s",
-    CurrentValue = 0.35,
-    Flag = "HitDelaySlider",
-    Callback = function(Value)
-        State.HitDelay = Value
+        State.ReturnToSafeAfterFruit = Value
     end,
 })
 
@@ -518,7 +563,7 @@ FarmTab:CreateButton({
 })
 
 Rayfield:Notify({
-    Title = "Draft 1 Loaded",
-    Content = "Chop a Tree and Grow an Egg module ready.",
+    Title = "Draft 2 Loaded",
+    Content = "Fruit-first priority, smart Axe equip & 0.01s chop active.",
     Duration = 4
 })
